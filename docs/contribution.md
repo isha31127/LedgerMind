@@ -21,7 +21,7 @@ Before contributing, make sure you have:
 
 ```bash
 git clone https://github.com/isha31127/LedgerMind.git
-cd LeagerMind
+cd LedgerMind
 ```
 
 3. Add the original repository as the upstream remote:
