@@ -1,4 +1,4 @@
-# Contributing to LeagerMind
+# Contributing to LedgerMind
 
 Thank you for your interest in contributing to LeagerMind! We welcome contributions from developers who want to improve the project.
 
