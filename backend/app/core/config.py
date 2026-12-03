@@ -17,11 +17,7 @@ class Settings(BaseSettings):
         "production",
     ] = "development"
 
-    database_host: str = "localhost"
-    database_port: int = 5432
-    database_name: str = "ledgermind"
-    database_user: str = ""
-    database_password: SecretStr = SecretStr("")
+    database_url: SecretStr
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",
