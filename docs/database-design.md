@@ -375,8 +375,59 @@ All related executions can share the same `trace_id`, while `parent_execution_id
 | created_at | TIMESTAMP WITH TIME ZONE | NOT NULL | Log creation timestamp |
 
 ---
+## 8. Role-Based Access Control (RBAC)
 
-# 8. Database Relationships
+These tables define roles, permissions, and the relationships used to assign roles to users and permissions to roles.
+
+### 8.1 `roles`
+
+**Purpose:** Defines the roles that can be assigned to users in LedgerMind.
+
+| Field Name | Data Type | Constraints | Description |
+|---|---|---|---|
+| id | UUID | Primary Key | Unique role ID |
+| name | VARCHAR(50) | UNIQUE, NOT NULL | Name of the role |
+| description | TEXT | NULL allowed | Description of the role |
+| created_at | TIMESTAMPTZ | DEFAULT NOW() | Role creation timestamp |
+
+### 8.2 `permissions`
+
+**Purpose:** Defines the individual actions that can be granted to roles.
+
+| Field Name | Data Type | Constraints | Description |
+|---|---|---|---|
+| id | UUID | Primary Key | Unique permission ID |
+| name | VARCHAR(100) | UNIQUE, NOT NULL | Name of the permission |
+| resource | VARCHAR(50) | NOT NULL | Resource the permission applies to |
+| action | VARCHAR(50) | NOT NULL | Action allowed on the resource |
+| description | TEXT | NULL allowed | Description of the permission |
+| created_at | TIMESTAMPTZ | DEFAULT NOW() | Permission creation timestamp |
+
+### 8.3 `user_roles`
+
+**Purpose:** Maps users to the roles assigned to them.
+
+| Field Name | Data Type | Constraints | Description |
+|---|---|---|---|
+| id | UUID | Primary Key | Unique user-role assignment ID |
+| user_id | UUID | FK → users.id, NOT NULL | User receiving the role |
+| role_id | UUID | FK → roles.id, NOT NULL | Role assigned to the user |
+| assigned_at | TIMESTAMPTZ | DEFAULT NOW() | When the role was assigned |
+
+### 8.4 `role_permissions`
+
+**Purpose:** Maps permissions to roles, defining what each role is allowed to do.
+
+| Field Name | Data Type | Constraints | Description |
+|---|---|---|---|
+| id | UUID | Primary Key | Unique role-permission assignment ID |
+| role_id | UUID | FK → roles.id, NOT NULL | Role receiving the permission |
+| permission_id | UUID | FK → permissions.id, NOT NULL | Permission granted to the role |
+| created_at | TIMESTAMPTZ | DEFAULT NOW() | When the permission was assigned |
+
+---
+
+# 9. Database Relationships
 
 | Parent Table | Child Table | Relationship |
 |---|---|---|
@@ -405,10 +456,13 @@ All related executions can share the same `trace_id`, while `parent_execution_id
 | financial_goals | goal_contributions | One-to-many |
 | advisor_sessions | advisor_messages | One-to-many |
 | agent_execution_logs | agent_execution_logs | Self-referencing parent-child relationship |
-
+| users | user_roles | One-to-many |
+| roles | user_roles | One-to-many |
+| roles | role_permissions | One-to-many |
+| permissions | role_permissions | One-to-many |
 ---
 
-# 9. Database Implementation Guidelines
+# 10. Database Implementation Guidelines
 
 1. Use PostgreSQL as the relational database.
 2. Use Psycopg to connect FastAPI with PostgreSQL.
@@ -425,7 +479,7 @@ All related executions can share the same `trace_id`, while `parent_execution_id
 
 ---
 
-# 10. Items to Confirm Before SQL Migration
+# 11. Items to Confirm Before SQL Migration
 
 The following points need confirmation before the team writes the final SQL migration scripts. They are not changes to the finalized table design.
 
