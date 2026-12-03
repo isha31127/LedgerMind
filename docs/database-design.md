@@ -333,7 +333,7 @@ All related executions can share the same `trace_id`, while `parent_execution_id
 | Field Name | Data Type | Constraints | Description |
 |---|---|---|---|
 | id | UUID | Primary Key | Unique processing log ID |
-| import_batch_id | UUID | FK → import_batches.id, NOT NULL | Associated statement import |
+| statement_upload_id | UUID | FK → statement_uploads.id, NOT NULL | Associated statement upload |
 | stage | VARCHAR(50) | NOT NULL | Processing stage |
 | status | VARCHAR(20) | NOT NULL | STARTED, SUCCESS, FAILED |
 | total_records | INTEGER | DEFAULT 0 | Total records processed |
