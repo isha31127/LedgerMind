@@ -11,14 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 connection_pool = ConnectionPool(
-    conninfo="",
-    kwargs={
-        "host": settings.database_host,
-        "port": settings.database_port,
-        "dbname": settings.database_name,
-        "user": settings.database_user,
-        "password": settings.database_password.get_secret_value(),
-    },
+    conninfo=settings.database_url.get_secret_value(),
     min_size=1,
     max_size=10,
     timeout=10,
