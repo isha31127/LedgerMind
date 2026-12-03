@@ -1,536 +1,400 @@
-# LM-09: Financial Planning Business Rules and API Contracts
+# Financial Planning Business Rules and API Contracts
 
-**Issue:** LM-09  
-**Assignee:** Developer 3  
-**Priority:** P0  
-**Dependency:** LM-08  
-**Status:** Proposed — pending team review and approval
+**Status:** Draft — ready for team review  
+**Modules:** Budgets, Financial Goals, Recurring Transactions  
+**API Prefix:** `/api/v1`
 
 ---
 
 ## 1. Purpose
 
-This document defines the business rules, calculations, validation behavior, and API contracts for the LedgerMind financial planning modules.
+This document defines the business rules, validations, calculations, and API contracts for LedgerMind's financial planning modules.
 
 It covers:
 
-1. Budget management
-2. Financial goals
-3. Goal contributions
-4. Recurring transactions
-5. API endpoints and request/response contracts
-6. Validation and error handling
-7. Business decisions required before implementation
+- Budget creation, tracking, utilization, and alerts.
+- Financial goal creation, progress tracking, and contributions.
+- Recurring transaction creation, updates, and scheduling.
 
-The objective is to establish consistent and predictable application behavior before implementing the service and repository layers.
+All rules are designed around the existing database schema.
 
-## 2. Database Structure
+## 2. Common Business Rules
 
-The following structures are based on the database design supplied for LM-08.
+### 2.1 Authentication and ownership
 
-### 2.1 Budgets
+- Every operation must use the authenticated user's ID.
+- The client must never provide or override the `user_id` used for ownership.
+- Users can access only their own budgets, goals, contributions, and recurring transactions.
+- Return `404 Not Found` for resources that do not exist or belong to another user, avoiding disclosure of another user's data.
 
-| Field | Type / Constraint |
-|---|---|
-| id | UUID |
-| user_id | UUID |
-| category_id | UUID |
-| limit_amount | NUMERIC(15,2), NOT NULL |
-| period | weekly / monthly / yearly |
-| start_date | DATE, NOT NULL |
-| end_date | DATE, nullable |
-| alert_threshold | NUMERIC(5,2), default 80 |
-| created_at | TIMESTAMPTZ |
+### 2.2 Currency
 
-### 2.2 Financial Goals
+**LedgerMind MVP supports INR only.**
 
-| Field | Type / Constraint |
-|---|---|
-| id | UUID |
-| user_id | UUID |
-| title | VARCHAR(150), NOT NULL |
-| description | Optional |
-| target_amount | NUMERIC(15,2), NOT NULL |
-| current_amount | NUMERIC(15,2), default 0 |
-| monthly_contribution | NUMERIC(15,2), default 0 |
-| target_date | DATE, nullable |
-| priority | 1 / 2 / 3 |
-| status | active / completed / paused |
-| created_at | TIMESTAMPTZ |
+- All monetary values are interpreted as Indian Rupees (INR).
+- No currency conversion is performed.
+- No foreign-currency aggregation is supported.
+- The account currency field must be consistent with INR for transactions included in financial planning calculations.
+- Non-INR accounts must not silently contribute to budget calculations.
 
-### 2.3 Goal Contributions
+The existing database has an account-level currency field, but budgets and transactions do not have their own currency fields. INR-only support is therefore an application-level rule.
 
-| Field | Type / Constraint |
-|---|---|
-| id | UUID |
-| goal_id | UUID |
-| amount | NUMERIC(15,2), NOT NULL |
-| contribution_date | TIMESTAMPTZ, NOT NULL |
-| created_at | TIMESTAMPTZ |
+### 2.3 Monetary precision
 
-### 2.4 Recurring Transactions
-
-| Field | Type / Constraint |
-|---|---|
-| id | UUID |
-| user_id | UUID |
-| account_id | UUID, nullable |
-| category_id | UUID, nullable |
-| merchant | VARCHAR(255), nullable |
-| amount | NUMERIC(15,2), NOT NULL |
-| frequency | weekly / monthly / quarterly / yearly |
-| next_expected_date | DATE, nullable |
-| detection_method | AI / manual |
-| created_at | TIMESTAMPTZ |
+- Use Python `Decimal` for monetary calculations.
+- Database monetary fields use `NUMERIC(15,2)`.
+- Reject values with more than two decimal places unless a rounding policy is explicitly adopted.
+- Never use floating-point arithmetic for financial calculations.
 
 ---
 
-# 3. Budget Management Business Rules
+# 3. Budget Business Rules
 
-## 3.1 Expense Calculation
+## 3.1 Budget creation
 
-A budget measures expenses associated with its category during its applicable period.
+A budget represents the maximum planned spending for a particular transaction category during a defined period.
 
-**Formula:**
+Required fields:
 
-Total Spending = Sum of all eligible expense transactions.
+- `category_id`
+- `limit_amount`
+- `period`
+- `start_date`
 
-A transaction should be considered eligible when:
+Optional field:
 
-- It belongs to the authenticated user.
-- Its transaction type is `expense`.
-- Its category matches the budget category.
-- Its transaction date falls within the applicable budget period.
-- It has a valid status and has not been reversed or cancelled.
+- `end_date`
+- `alert_threshold`
 
-Income and transfers must not be included in expense calculations.
+Rules:
 
-**Transaction model dependency:** The exact field names and valid statuses must be verified against the finalized transaction model before implementation.
+1. `limit_amount` must be greater than zero.
+2. `category_id` is mandatory.
+3. The category must exist and be accessible to the authenticated user.
+4. A category is accessible if:
+   - It is a system category (`user_id IS NULL`, `is_system = TRUE`), or
+   - It is a custom category belonging to the authenticated user.
+5. The category's `transaction_type` must be `debit` or `both`.
+6. A credit-only category cannot be used for a budget.
+7. `period` must be `weekly`, `monthly`, or `yearly`.
+8. `end_date`, when supplied, must not be earlier than `start_date`.
+9. `alert_threshold` must be between 0 and 100.
+10. Default alert threshold is 80%.
 
-## 3.2 Category-Specific Spending
+### 3.2 Budget period calculation
 
-Each budget is associated with a category through `category_id`.
+Calendar-based periods are used.
 
-Example:
+| Period | Start | End |
+|---|---|---|
+| Weekly | Monday | Sunday |
+| Monthly | First day of month | Last day of month |
+| Yearly | January 1 | December 31 |
 
-| Transaction | Category | Amount |
-|---|---|---:|
-| Grocery purchase | Food | 1,500 |
-| Restaurant | Food | 800 |
-| Electricity bill | Utilities | 1,200 |
-| Movie | Entertainment | 500 |
+The active budget window is the intersection of the calendar period and the budget's configured dates.
 
-For a Food budget:
+Both boundaries are inclusive.
 
-Total Food Spending = 1,500 + 800 = ₹2,300.
+For timestamp-based transaction filtering, convert the date boundaries into UTC timestamps using an exclusive upper boundary for the next day. This avoids missing transactions at the end of a day.
 
-Transactions from other categories must not affect this budget.
+**Timezone policy:** UTC is used for MVP calculations because the current `users` table does not contain a timezone field. User-specific timezone support can be introduced later.
 
-Transactions without a category must not automatically be assigned to a category-specific budget.
+### 3.3 Spending calculation
 
-## 3.3 Budget Periods
+Budget spending is calculated from the `transactions` table.
 
-**Proposed calendar boundaries:**
+Only eligible debit transactions are included.
 
-| Period | Calculation Window |
-|---|---|
-| Weekly | Monday to Sunday |
-| Monthly | First to last calendar day |
-| Yearly | January 1 to December 31 |
+A transaction is eligible when:
 
-The budget's `start_date` and optional `end_date` determine its active lifetime.
+- Its `user_id` belongs to the authenticated user.
+- Its `category_id` matches the budget category.
+- Its `transaction_type` is `debit`.
+- Its transaction date falls within the active budget period.
+- Its account belongs to the same user.
+- Its account currency is INR.
 
-The effective calculation window is the intersection of:
+Formula:
 
-1. The budget's active lifetime.
-2. The requested reporting period.
+`total_spent = SUM(eligible debit transaction amounts)`
 
-Both dates are inclusive.
+Credit transactions are excluded.
 
-If `end_date` is NULL, the budget has no configured end date.
+The category's `transaction_type` defines whether the category supports debit, credit, or both. The actual transaction's `transaction_type` determines whether that transaction contributes to spending.
 
-Example:
+**Important limitation:** The current `transactions` schema has no transfer classification, reversal flag, or transaction status. If transfers are stored as ordinary debit transactions, they may be counted as spending. The team must confirm how transfers are represented or introduce an explicit classification mechanism.
 
-A monthly budget starts on December 1, 2026.
+### 3.4 Budget utilization
 
-- Period starts: December 1.
-- Period ends: December 31.
-- Only eligible transactions within this range are counted.
+Formula:
 
-A budget created during an existing calendar period must not count transactions dated before its `start_date`.
+`utilization_percentage = (total_spent / limit_amount) × 100`
 
-## 3.4 Budget Utilization
+Remaining amount:
 
-Budget utilization represents the percentage of the budget consumed.
+`remaining_amount = limit_amount - total_spent`
 
-**Formula:**
+Rules:
 
-Utilization Percentage = (Total Spending / Budget Limit) × 100
+- Utilization can exceed 100%.
+- Remaining amount can be negative.
+- Display progress indicators may be capped at 100%, but the actual utilization value must not be capped.
+- Spending equal to the budget limit means the budget is fully utilized.
+- Spending greater than the limit means the budget is exceeded.
 
-Example:
+### 3.5 Budget alerts
 
-- Budget limit = ₹10,000
-- Total spending = ₹6,000
-- Utilization = 60%
+The default alert threshold is 80%.
 
-Remaining Amount = Budget Limit − Total Spending
+Rules:
 
-If spending exceeds the limit, the remaining amount can be negative.
+- An alert condition is reached when utilization is greater than or equal to the configured threshold.
+- A budget-exceeded condition occurs when spending is greater than the limit.
+- Notifications should be generated when a threshold is crossed, not repeatedly for every subsequent transaction.
+- Notification deduplication requires application-level tracking because the current schema has no alert history table.
 
-Example:
+### 3.6 Budget update and deletion
 
-- Budget limit = ₹10,000
-- Total spending = ₹12,000
-- Remaining amount = −₹2,000
-- Utilization = 120%
-
-A negative remaining amount indicates overspending.
-
-## 3.5 Budget Alert Threshold
-
-The `alert_threshold` represents the percentage of budget utilization at which an alert should be triggered.
-
-Default threshold: 80%.
-
-| Utilization | Behavior |
-|---|---|
-| Below threshold | Threshold not reached |
-| Equal to or above threshold | Threshold reached |
-| Above 100% | Budget exceeded |
-
-Example:
-
-Budget limit = ₹10,000  
-Alert threshold = 80%.
-
-When spending reaches ₹8,000, the threshold is reached.
-
-When spending reaches ₹10,500, the budget is exceeded.
-
-The budget summary API should expose whether the threshold has been reached.
-
-**Proposed notification behavior:** Trigger an alert when utilization crosses the threshold, rather than sending an alert after every subsequent transaction. A notification delivery mechanism and duplicate suppression policy must be coordinated with the notification module.
-
-## 3.6 Budget CRUD Rules
-
-- Every budget belongs to an authenticated user.
-- Its category must be valid and accessible to that user.
-- Limit amount must be greater than zero.
-- Alert threshold must be between 0 and 100.
-- End date cannot be earlier than start date.
-- Updating a budget must not silently modify historical transactions.
-- Deleting a budget must not delete the underlying transactions.
+- Users can update the limit, period, dates, category, and alert threshold.
+- The updated category must pass the same category ownership and transaction-type validation as creation.
+- Historical transactions must never be modified as a side effect of budget updates.
+- Deleting a budget must not delete transactions.
 
 ---
 
 # 4. Financial Goal Business Rules
 
-## 4.1 Goal Progress Calculation
+## 4.1 Goal creation
 
-Goal progress represents the percentage of the target amount accumulated.
+Required fields:
 
-Progress Percentage = (Current Amount / Target Amount) × 100
+- `title`
+- `target_amount`
 
-Example:
+Optional fields:
 
-- Target amount = ₹100,000
-- Current amount = ₹40,000
-- Progress = 40%
+- `description`
+- `monthly_contribution`
+- `target_date`
+- `priority`
 
-Remaining Amount = Maximum of (0, Target Amount − Current Amount).
+Rules:
 
-Displayed progress must be capped at 100%.
+1. `title` must not be empty.
+2. `target_amount` must be greater than zero.
+3. `monthly_contribution` must be greater than or equal to zero.
+4. `priority` must be 1, 2, or 3.
+5. `target_date` may be null.
+6. `current_amount` is initialized to zero by the backend.
+7. `status` defaults to `active`.
+8. The client cannot directly set `current_amount`.
 
-## 4.2 Contribution Validation
+### 4.2 Goal progress calculation
+
+Formula:
+
+`progress_percentage = (current_amount / target_amount) × 100`
+
+Remaining amount:
+
+`remaining_amount = MAX(0, target_amount - current_amount)`
+
+Rules:
+
+- Displayed progress is capped at 100%.
+- Actual `current_amount` must be preserved.
+- A goal becomes completed when `current_amount >= target_amount`.
+
+### 4.3 Goal contributions
 
 A contribution represents money added towards a financial goal.
+
+Required field:
+
+- `amount`
 
 Rules:
 
 1. Contribution amount must be greater than zero.
-2. The referenced goal must exist.
-3. The goal must belong to the authenticated user.
-4. The goal must have an eligible status.
-5. Contribution date must be valid.
-6. Each contribution must be stored as an individual record.
+2. The goal must belong to the authenticated user.
+3. Only active goals can receive contributions.
+4. Contributions to paused goals are rejected with `400 Bad Request`.
+5. Contributions to completed goals are rejected with `409 Conflict`.
+6. Contribution creation and goal progress updates must happen atomically.
 
-**Recommended status policy:**
+When a contribution is added:
 
-| Goal Status | New Contribution |
+`new_current_amount = old_current_amount + contribution_amount`
+
+The backend must:
+
+1. Validate the goal and its status.
+2. Insert the contribution record.
+3. Update the goal's `current_amount`.
+4. Mark the goal as completed if the target has been reached.
+5. Commit all changes together.
+
+If any operation fails, all changes must be rolled back.
+
+### 4.4 Goal status management
+
+Supported statuses:
+
+- `active`
+- `paused`
+- `completed`
+
+Rules:
+
+| Status | Behavior |
 |---|---|
-| active | Allowed |
-| paused | Rejected |
-| completed | Rejected |
+| Active | Contributions allowed |
+| Paused | Contributions rejected; goal remains visible |
+| Completed | Contributions rejected |
+ 
+Paused goals can be reactivated.
 
-A paused goal should return a business validation error. A completed goal should return a state conflict.
+Completed goals remain completed unless an explicitly approved administrative correction or goal-editing policy is introduced.
 
-## 4.3 Contribution Updates Goal Progress
+If a user reduces the target amount to a value less than or equal to the current amount, the backend marks the goal as completed.
 
-When a contribution is successfully recorded:
+### 4.5 Goal deletion
 
-New Current Amount = Old Current Amount + Contribution Amount.
-
-Example:
-
-- Existing current amount = ₹20,000
-- Contribution = ₹5,000
-- New current amount = ₹25,000
-
-The contribution record and goal balance update must happen in one database transaction.
-
-If either operation fails, both operations must roll back.
-
-This ensures that the contribution history and current goal balance remain consistent.
-
-## 4.4 Goal Completion
-
-A goal is considered achieved when:
-
-Current Amount >= Target Amount.
-
-When this condition is reached through an accepted contribution, the goal status should automatically become `completed`.
-
-Example:
-
-- Target amount = ₹50,000
-- Existing current amount = ₹48,000
-- New contribution = ₹2,000
-- New current amount = ₹50,000
-
-The goal becomes completed.
-
-**Recommended policy:** Completed goals cannot accept additional contributions. If a user wants to continue saving, they should create a new goal or use an explicitly approved reopening operation.
-
-## 4.5 Paused Goals
-
-A paused goal remains stored but is temporarily inactive.
-
-Recommended behavior:
-
-- Remains visible in goal listings.
-- Does not accept new contributions.
-- Current amount remains unchanged.
-- Descriptive information and target details can be updated.
-- Can be reactivated by changing status to `active`.
-
-## 4.6 Goal Updates
-
-- `current_amount` must not be directly editable through the goal update API.
-- Contributions are the supported mechanism for increasing the current amount.
-- Target amount must remain positive.
-- Monthly contribution cannot be negative.
-- Priority must be 1, 2, or 3.
-- Status must be `active`, `completed`, or `paused`.
-
-**Recommended target-reduction policy:**
-
-If the target amount is reduced below or equal to the current amount, automatically mark the goal as completed.
-
-Example:
-
-- Current amount = ₹60,000
-- Old target = ₹100,000
-- New target = ₹50,000
-- Result: Goal becomes completed.
-
-This prevents an achieved goal from remaining active.
+- Deleting a goal with existing contributions should be restricted.
+- Return `409 Conflict` when contributions exist.
+- This preserves financial history.
+- The current database design does not specify an `ON DELETE` action for `goal_contributions`; the database constraint and service behavior must be aligned.
 
 ---
 
 # 5. Recurring Transaction Business Rules
 
-## 5.1 Frequency Definitions
+## 5.1 Recurring transaction creation
 
-A recurring transaction represents an expected repeating financial event.
+Required fields:
 
-| Frequency | Meaning |
+- `amount`
+- `frequency`
+
+Optional fields:
+
+- `account_id`
+- `category_id`
+- `merchant`
+- `next_expected_date`
+
+Rules:
+
+1. Amount must be greater than zero.
+2. Frequency must be one of:
+   - `weekly`
+   - `monthly`
+   - `quarterly`
+   - `yearly`
+3. Account, when supplied, must belong to the authenticated user.
+4. Category, when supplied, must be accessible to the authenticated user.
+5. Merchant must not exceed 255 characters.
+6. `next_expected_date` may be null.
+7. User-created recurring transactions use `detection_method = manual`.
+8. The client must not set `detection_method` directly.
+
+### 5.2 Frequency calculation
+
+| Frequency | Next date calculation |
 |---|---|
-| weekly | Repeats every 7 days |
-| monthly | Repeats every calendar month |
-| quarterly | Repeats every 3 calendar months |
-| yearly | Repeats every calendar year |
+| Weekly | Add 7 days |
+| Monthly | Add 1 calendar month |
+| Quarterly | Add 3 calendar months |
+| Yearly | Add 1 calendar year |
 
-## 5.2 Next Expected Date
-
-The `next_expected_date` represents the next anticipated occurrence.
-
-| Frequency | Calculation |
-|---|---|
-| Weekly | Previous scheduled date + 7 days |
-| Monthly | Previous scheduled date + 1 calendar month |
-| Quarterly | Previous scheduled date + 3 calendar months |
-| Yearly | Previous scheduled date + 1 calendar year |
-
-For monthly and yearly calculations, if the target month does not contain the original day, use the last day of that month.
+When the target month does not contain the original day, use the last valid day of that month.
 
 Examples:
 
-| Previous Date | Frequency | Next Date |
-|---|---|---|
-| 2026-12-02 | Weekly | 2026-12-09 |
-| 2026-01-31 | Monthly | 2026-02-28 |
-| 2026-01-31 | Quarterly | 2026-04-30 |
-| 2024-02-29 | Yearly | 2025-02-28 |
+- January 31 → February 28.
+- January 31 → April 30 for quarterly frequency.
+- February 29, 2024 → February 28, 2025 for yearly frequency.
 
-**Important implementation consideration:** The supplied database design contains only `next_expected_date`; it does not contain a separate original schedule anchor. Therefore, the implementation must explicitly define whether future dates are calculated iteratively from the previous expected date or whether an additional anchor field is required to preserve the original day across month-end adjustments.
+**Scheduling limitation:** The current schema does not store an original schedule anchor. The next date is calculated from the previous `next_expected_date`. Therefore, date drift can occur. For example, January 31 → February 28 → March 28.
 
-## 5.3 Initial Expected Date
+Preserving the original day across all future occurrences requires an additional schedule-anchor field or a separate recurrence definition.
 
-Recommended behavior:
+### 5.3 Manual and AI detection
 
-**Manual creation:**
-- Require the user to provide `next_expected_date`.
-- Validate the supplied date.
+The database supports:
 
-**AI detection:**
-- Derive the expected date from the detected transaction pattern.
-- If the pattern cannot reliably determine the date, do not create an automatically scheduled recurrence until the date can be established.
+- `manual`
+- `AI`
 
-The final policy should be coordinated with the AI detection workflow.
+Rules:
 
-## 5.4 Manual Detection
+- Manual recurring records are created through the user-facing API.
+- AI-detected records are created by an internal detection workflow.
+- AI detection should only populate `next_expected_date` when sufficient transaction history exists.
+- If the next expected date cannot be inferred reliably, it remains null.
+- `detection_method` represents record provenance and must not be changed through normal update APIs.
 
-When `detection_method = manual`:
+The current schema does not contain AI confidence, match count, approval status, or review history. These capabilities require additional fields or tables if needed.
 
-- The user explicitly creates the recurring transaction.
-- The user supplies the amount and frequency.
-- Merchant, account, category, and next expected date may be supplied.
-- The record is marked as manually detected.
+### 5.4 Recurring transaction updates and deletion
 
-## 5.5 AI Detection
-
-When `detection_method = AI`:
-
-- The record originates from an AI-based detection process.
-- The detection process identifies repeated transaction patterns.
-- The resulting record stores the identified amount and frequency.
-- Merchant, account, category, and next expected date may be included when available.
-
-The AI detection algorithm, confidence score, minimum matching transaction count, and approval workflow are not specified in the supplied database design.
-
-These must be defined with the AI/transaction module owners before implementing automated detection.
-
-## 5.6 Recurring Transaction Updates
-
-- Amount must be greater than zero.
-- Frequency must be one of the supported values.
-- Merchant cannot exceed 255 characters.
-- Account and category references must be valid when supplied.
-- Updating the recurring record must not rewrite historical transactions.
-- Updating frequency or amount must not silently modify the original transaction history.
-
-**Recommended API policy:** Users can update merchant, account, category, amount, frequency, and next expected date.
-
-`detection_method` is immutable because it records the origin of the recurrence.
-
-## 5.7 Deletion
-
-Deleting a recurring transaction removes the recurrence definition.
-
-It must not delete historical transactions previously associated with that recurrence.
+- Users can update amount, frequency, merchant, account, category, and next expected date.
+- Changes affect future recurrence expectations only.
+- Existing historical transactions must not be modified.
+- Deleting a recurring record must not delete historical transactions.
 
 ---
 
 # 6. API Contracts
 
-**Proposed base path:** `/api/v1`
+All endpoints use the `/api/v1` prefix, subject to verification against the actual router registration.
 
-The base path must be verified against the existing application router configuration before implementation.
+The authenticated user's ID is derived from the authentication dependency.
 
-All endpoints require authentication.
-
-The authenticated user's identity must come from the authentication context. The API must not trust a client-supplied `user_id`.
-
-Monetary values should be represented as decimal strings in API examples to preserve precision.
-
-## 6.1 Budget Endpoints
+## 6.1 Budget APIs
 
 | Method | Endpoint | Purpose |
 |---|---|---|
 | POST | `/budgets` | Create budget |
-| GET | `/budgets` | List user budgets |
+| GET | `/budgets` | List budgets |
 | GET | `/budgets/{budget_id}` | Get budget |
 | PATCH | `/budgets/{budget_id}` | Update budget |
 | DELETE | `/budgets/{budget_id}` | Delete budget |
-| GET | `/budgets/{budget_id}/summary` | Get budget summary |
+| GET | `/budgets/{budget_id}/summary` | Get budget spending summary |
 
-### Create Budget
-
-`POST /api/v1/budgets`
-
-Request:
+### Create budget request
 
 ```json
 {
-  "category_id": "11111111-1111-4111-8111-111111111111",
+  "category_id": "8a1b2c3d-1111-4444-8888-123456789abc",
   "limit_amount": "10000.00",
   "period": "monthly",
   "start_date": "2026-12-01",
-  "end_date": "2026-12-31",
+  "end_date": null,
   "alert_threshold": "80.00"
 }
 ```
 
-Response: `201 Created`
+### Budget response
 
 ```json
 {
-  "id": "22222222-2222-4222-8222-222222222222",
-  "user_id": "33333333-3333-4333-8333-333333333333",
-  "category_id": "11111111-1111-4111-8111-111111111111",
+  "id": "7a1b2c3d-1111-4444-8888-123456789abc",
+  "category_id": "8a1b2c3d-1111-4444-8888-123456789abc",
   "limit_amount": "10000.00",
   "period": "monthly",
   "start_date": "2026-12-01",
-  "end_date": "2026-12-31",
+  "end_date": null,
   "alert_threshold": "80.00",
   "created_at": "2026-12-01T10:00:00Z"
 }
 ```
 
-### List Budgets
-
-`GET /api/v1/budgets`
-
-Returns all budgets belonging to the authenticated user.
-
-### Get Budget
-
-`GET /api/v1/budgets/{budget_id}`
-
-Returns the selected budget. Resources belonging to another user must not be exposed.
-
-### Update Budget
-
-`PATCH /api/v1/budgets/{budget_id}`
-
-Request:
+### Budget summary response
 
 ```json
 {
-  "limit_amount": "12000.00",
-  "alert_threshold": "85.00"
-}
-```
-
-Response: `200 OK`
-
-Returns the updated budget.
-
-### Delete Budget
-
-`DELETE /api/v1/budgets/{budget_id}`
-
-Response: `204 No Content`
-
-### Budget Summary
-
-`GET /api/v1/budgets/{budget_id}/summary`
-
-Response: `200 OK`
-
-```json
-{
-  "budget_id": "22222222-2222-4222-8222-222222222222",
+  "budget_id": "7a1b2c3d-1111-4444-8888-123456789abc",
   "limit_amount": "10000.00",
   "total_spent": "6500.00",
   "remaining_amount": "3500.00",
@@ -540,13 +404,14 @@ Response: `200 OK`
   "budget_exceeded": false,
   "period": "monthly",
   "period_start": "2026-12-01",
-  "period_end": "2026-12-31"
+  "period_end": "2026-12-31",
+  "currency": "INR"
 }
 ```
 
-The summary is calculated from eligible transactions. It is a derived API response, not a separate database table.
+Budget summary values are calculated from eligible transactions and are not stored as a separate summary table.
 
-## 6.2 Financial Goal Endpoints
+## 6.2 Financial Goal APIs
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -558,402 +423,122 @@ The summary is calculated from eligible transactions. It is a derived API respon
 | GET | `/goals/{goal_id}/contributions` | List contributions |
 | POST | `/goals/{goal_id}/contributions` | Add contribution |
 
-### Create Goal
-
-`POST /api/v1/goals`
-
-Request:
+### Create goal request
 
 ```json
 {
-  "title": "Emergency Fund",
-  "description": "Build an emergency savings fund",
-  "target_amount": "100000.00",
-  "monthly_contribution": "10000.00",
-  "target_date": "2027-12-31",
-  "priority": 1,
-  "status": "active"
+  "title": "Buy a car",
+  "description": "Savings for a new car",
+  "target_amount": "800000.00",
+  "monthly_contribution": "15000.00",
+  "target_date": "2028-12-31",
+  "priority": 1
 }
 ```
 
-Response: `201 Created`
+### Goal response
 
 ```json
 {
-  "id": "44444444-4444-4444-8444-444444444444",
-  "user_id": "33333333-3333-4333-8333-333333333333",
-  "title": "Emergency Fund",
-  "description": "Build an emergency savings fund",
-  "target_amount": "100000.00",
+  "id": "9a1b2c3d-1111-4444-8888-123456789abc",
+  "title": "Buy a car",
+  "description": "Savings for a new car",
+  "target_amount": "800000.00",
   "current_amount": "0.00",
-  "monthly_contribution": "10000.00",
-  "target_date": "2027-12-31",
+  "monthly_contribution": "15000.00",
+  "target_date": "2028-12-31",
   "priority": 1,
   "status": "active",
+  "progress_percentage": "0.00",
+  "remaining_amount": "800000.00",
   "created_at": "2026-12-01T10:00:00Z"
 }
 ```
 
-### List Goals
-
-`GET /api/v1/goals`
-
-Returns goals belonging to the authenticated user.
-
-### Get Goal
-
-`GET /api/v1/goals/{goal_id}`
-
-Returns the selected goal.
-
-### Update Goal
-
-`PATCH /api/v1/goals/{goal_id}`
-
-Request:
+### Add contribution request
 
 ```json
 {
-  "monthly_contribution": "12000.00",
-  "priority": 2
+  "amount": "10000.00"
 }
 ```
 
-Response: `200 OK`
-
-Returns the updated goal.
-
-`current_amount` must not be accepted in this request.
-
-### Delete Goal
-
-`DELETE /api/v1/goals/{goal_id}`
-
-Response: `204 No Content`
-
-**Data integrity policy:** Prefer restricting deletion when contribution records exist, unless the team explicitly approves an archival or cascading deletion policy. Verify the actual foreign-key configuration.
-
-### Add Contribution
-
-`POST /api/v1/goals/{goal_id}/contributions`
-
-Request:
+### Contribution response
 
 ```json
 {
-  "amount": "5000.00",
-  "contribution_date": "2026-12-02T10:00:00Z"
+  "id": "5a1b2c3d-1111-4444-8888-123456789abc",
+  "goal_id": "9a1b2c3d-1111-4444-8888-123456789abc",
+  "amount": "10000.00",
+  "contribution_date": "2026-12-03T10:00:00Z",
+  "created_at": "2026-12-03T10:00:00Z"
 }
 ```
 
-Response: `201 Created`
+The backend sets the contribution date if the client does not provide one, according to the final schema and API implementation decision. The client cannot directly update the goal's `current_amount`.
 
-```json
-{
-  "id": "55555555-5555-4555-8555-555555555555",
-  "goal_id": "44444444-4444-4444-8444-444444444444",
-  "amount": "5000.00",
-  "contribution_date": "2026-12-02T10:00:00Z",
-  "created_at": "2026-12-02T10:00:00Z"
-}
-```
-
-The goal's `current_amount` must be updated within the same database transaction.
-
-### List Contributions
-
-`GET /api/v1/goals/{goal_id}/contributions`
-
-Returns contribution records for the specified goal, provided the goal belongs to the authenticated user.
-
-## 6.3 Recurring Transaction Endpoints
+## 6.3 Recurring Transaction APIs
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| POST | `/recurring-transactions` | Create recurrence |
-| GET | `/recurring-transactions` | List recurrences |
-| GET | `/recurring-transactions/{recurring_id}` | Get recurrence |
-| PATCH | `/recurring-transactions/{recurring_id}` | Update recurrence |
-| DELETE | `/recurring-transactions/{recurring_id}` | Delete recurrence |
+| POST | `/recurring-transactions` | Create recurring transaction |
+| GET | `/recurring-transactions` | List recurring transactions |
+| GET | `/recurring-transactions/{recurring_id}` | Get recurring transaction |
+| PATCH | `/recurring-transactions/{recurring_id}` | Update recurring transaction |
+| DELETE | `/recurring-transactions/{recurring_id}` | Delete recurring transaction |
 
-### Create Recurring Transaction
-
-`POST /api/v1/recurring-transactions`
-
-Request:
+### Create recurring transaction request
 
 ```json
 {
-  "account_id": "66666666-6666-4666-8666-666666666666",
-  "category_id": "11111111-1111-4111-8111-111111111111",
+  "account_id": "2a1b2c3d-1111-4444-8888-123456789abc",
+  "category_id": "3a1b2c3d-1111-4444-8888-123456789abc",
   "merchant": "Netflix",
   "amount": "649.00",
   "frequency": "monthly",
-  "next_expected_date": "2027-01-02",
-  "detection_method": "manual"
+  "next_expected_date": "2027-01-03"
 }
 ```
 
-Response: `201 Created`
+### Recurring transaction response
 
 ```json
 {
-  "id": "77777777-7777-4777-8777-777777777777",
-  "user_id": "33333333-3333-4333-8333-333333333333",
-  "account_id": "66666666-6666-4666-8666-666666666666",
-  "category_id": "11111111-1111-4111-8111-111111111111",
+  "id": "4a1b2c3d-1111-4444-8888-123456789abc",
+  "account_id": "2a1b2c3d-1111-4444-8888-123456789abc",
+  "category_id": "3a1b2c3d-1111-4444-8888-123456789abc",
   "merchant": "Netflix",
   "amount": "649.00",
   "frequency": "monthly",
-  "next_expected_date": "2027-01-02",
+  "next_expected_date": "2027-01-03",
   "detection_method": "manual",
-  "created_at": "2026-12-02T10:00:00Z"
+  "created_at": "2026-12-03T10:00:00Z"
 }
 ```
-
-### List Recurring Transactions
-
-`GET /api/v1/recurring-transactions`
-
-Returns recurrence records belonging to the authenticated user.
-
-### Get Recurring Transaction
-
-`GET /api/v1/recurring-transactions/{recurring_id}`
-
-Returns the selected recurrence.
-
-### Update Recurring Transaction
-
-`PATCH /api/v1/recurring-transactions/{recurring_id}`
-
-Request:
-
-```json
-{
-  "amount": "699.00",
-  "frequency": "monthly",
-  "next_expected_date": "2027-01-02"
-}
-```
-
-Response: `200 OK`
-
-Returns the updated recurrence.
-
-`detection_method` must not be included in the user-facing update schema.
-
-### Delete Recurring Transaction
-
-`DELETE /api/v1/recurring-transactions/{recurring_id}`
-
-Response: `204 No Content`
-
-Deleting a recurrence must not delete its historical transactions.
 
 ---
 
-# 7. Validation and Error Handling
-
-All modules should follow consistent HTTP status codes.
+# 7. HTTP Status Codes and Error Responses
 
 | Status | Meaning | Example |
 |---|---|---|
 | 400 | Invalid business operation | Contribution to paused goal |
-| 401 | Authentication required | Missing or invalid authentication |
-| 403 | Authenticated but not permitted | Authorization policy violation |
-| 404 | Resource not found or inaccessible | Budget belongs to another user |
-| 409 | Resource state conflict | Contribution to completed goal |
-| 422 | Request validation failure | Negative amount or invalid period |
-| 500 | Unexpected server error | Unhandled internal failure |
+| 401 | Unauthenticated | Missing or invalid token |
+| 403 | Forbidden | Authenticated user lacks required permission |
+| 404 | Resource not found | Budget belongs to another user |
+| 409 | State conflict | Contribution to completed goal |
+| 422 | Validation error | Negative amount or invalid period |
+| 500 | Internal server error | Unexpected application failure |
 
-### Standard validation error
-
-```json
-{
-  "detail": [
-    {
-      "type": "greater_than",
-      "loc": ["body", "limit_amount"],
-      "msg": "Input should be greater than 0"
-    }
-  ]
-}
-```
-
-### Business error
+### Example error response
 
 ```json
 {
-  "detail": {
-    "code": "GOAL_NOT_ACTIVE",
-    "message": "Contributions can only be added to active goals."
-  }
+  "detail": "Cannot add contributions to a completed goal."
 }
 ```
 
-### Important Error Scenarios
-
-| Module | Scenario | Expected Result |
-|---|---|---|
-| Budget | Negative limit | 422 |
-| Budget | Invalid period | 422 |
-| Budget | End date before start date | 422 |
-| Budget | Invalid category | 422 or 404 according to category policy |
-| Budget | Budget inaccessible | 404 |
-| Goal | Empty title | 422 |
-| Goal | Non-positive target | 422 |
-| Goal | Invalid priority | 422 |
-| Goal | Invalid status | 422 |
-| Goal | Zero or negative contribution | 422 |
-| Goal | Contribution to paused goal | 400 |
-| Goal | Contribution to completed goal | 409 |
-| Goal | Goal inaccessible | 404 |
-| Recurring | Invalid frequency | 422 |
-| Recurring | Non-positive amount | 422 |
-| Recurring | Invalid account/category | 422 or 404 according to resource policy |
-| Recurring | Recurrence inaccessible | 404 |
+Use consistent error response structures across modules. Pydantic validation errors should follow the application's existing FastAPI error handling conventions.
 
 ---
-
-# 8. Cross-Cutting Rules
-
-## 8.1 Authentication and Ownership
-
-- Every financial planning resource belongs to an authenticated user, directly or through its parent resource.
-- `user_id` must be obtained from the authentication context.
-- Clients must not be allowed to create or update resources for another user by supplying a different `user_id`.
-- Every read, update, and delete operation must enforce ownership.
-- When a resource belongs to another user, return 404 to avoid exposing its existence.
-
-## 8.2 Monetary Precision
-
-- Use Python `Decimal` rather than floating-point arithmetic.
-- Database monetary columns use `NUMERIC(15,2)`.
-- Amounts must respect the two-decimal precision limit.
-- Calculations must retain decimal precision.
-- Percentage display must use a consistent rounding policy.
-
-## 8.3 Date and Time
-
-- Database `DATE` fields use ISO date format: `YYYY-MM-DD`.
-- Database `TIMESTAMPTZ` fields use timezone-aware ISO 8601 timestamps.
-- Store timestamps consistently in UTC.
-- Use the user's configured timezone for calendar-based budget periods.
-
-The supplied database design does not identify a user timezone field. Confirm whether this information already exists in the user profile or whether a timezone configuration is needed.
-
-## 8.4 Database Consistency
-
-- Contribution creation and goal balance updates must be atomic.
-- Budget summaries must be calculated from eligible transactions.
-- Historical transactions must not be modified when a budget or recurring definition changes.
-- Every operation must enforce user ownership.
-- Database constraints and Pydantic validations should complement each other.
-
----
-
-# 9. Business Decision Log
-
-The following are Developer 3's recommended decisions. They are proposals for team review, not claims that the business has already approved them.
-
-| # | Decision | Recommended Resolution | Reason | Approval |
-|---|---|---|---|---|
-| 1 | Which transactions count as expenses? | Expense type, valid status, matching category and date range. Exclude income and transfers. | Accurate budget calculation. | Pending transaction owner |
-| 2 | Weekly period boundaries? | Monday to Sunday. | Consistent calendar reporting. | Proposed |
-| 3 | Which timezone applies? | User-configured timezone for calendar boundaries; UTC for stored timestamps. | Correct local reporting. | Pending user module owner |
-| 4 | Contributions to paused goals? | Reject with 400. | Paused goals should not accumulate contributions. | Proposed |
-| 5 | Contributions to completed goals? | Reject with 409. | Prevent changes after completion. | Proposed |
-| 6 | Target reduced below current amount? | Automatically mark goal completed. | The revised target has already been achieved. | Proposed |
-| 7 | Delete goals with contributions? | Restrict deletion when contributions exist unless archival policy is approved. | Preserve financial history. | Pending database owner |
-| 8 | Initial recurring expected date? | Require for manual creation; derive from transaction history for AI detection. | Different creation workflows. | Pending AI/transaction owner |
-| 9 | Can detection method change? | No. Treat as immutable provenance. | Preserve record origin. | Proposed |
-| 10 | AI confidence and approval rules? | Define a minimum confidence threshold; send uncertain detections for review. | Reduce false detections. | Pending AI owner |
-| 11 | Repeated budget alerts? | Trigger on threshold crossing, with duplicate suppression. | Avoid notification spam. | Pending notification owner |
-
-### 9.1 Approval Process
-
-Each proposal should be reviewed by the relevant module owner.
-
-The team should record:
-
-- Whether the proposed rule is accepted.
-- Any modification required.
-- The final agreed behavior.
-- The person or module responsible for implementation.
-
-No unresolved business rule should be silently implemented as an assumption.
-
-### 9.2 Implementation Dependencies
-
-| Dependency | Required Information |
-|---|---|
-| Transactions module | Transaction type, status, category and transaction date fields |
-| Users module | Whether user timezone is available |
-| Categories module | Category ownership and validation behavior |
-| Goals database model | Contribution foreign-key deletion behavior |
-| AI detection module | Detection confidence, matching rules and approval workflow |
-| Notification module | Alert delivery and duplicate suppression |
-
----
-
-# 10. Suggested Implementation Mapping
-
-The existing LedgerMind module structure provides separate layers for each financial planning feature.
-
-```text
-backend/
-└── app/
-    └── modules/
-        ├── budgets/
-        │   ├── model.py
-        │   ├── repository.py
-        │   ├── router.py
-        │   ├── schema.py
-        │   └── service.py
-        │
-        ├── goals/
-        │   ├── model.py
-        │   ├── repository.py
-        │   ├── router.py
-        │   ├── schema.py
-        │   └── service.py
-        │
-        └── recurring_transactions/
-            ├── model.py
-            ├── repository.py
-            ├── router.py
-            ├── schema.py
-            └── service.py
-```
-
-### Layer Responsibilities
-
-| Layer | Responsibility |
-|---|---|
-| Router | HTTP methods, endpoints, authentication dependencies and response codes |
-| Schema | Request and response validation and serialization |
-| Service | Business rules, calculations and workflows |
-| Repository | Database queries and persistence |
-| Model | Database table representation |
-
-### Examples
-
-**Budget module**
-- Service: calculate utilization and remaining budget.
-- Repository: retrieve eligible expense transactions.
-- Router: expose budget CRUD and summary endpoints.
-
-**Goal module**
-- Service: calculate progress, validate contributions and handle completion.
-- Repository: retrieve goals and persist contributions.
-- Router: expose goal and contribution endpoints.
-
-**Recurring transaction module**
-- Service: calculate expected dates and validate recurrence updates.
-- Repository: retrieve and persist recurring transaction records.
-- Router: expose recurring transaction CRUD endpoints.
-
----
-
 
