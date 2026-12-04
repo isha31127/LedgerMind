@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     ] = "development"
 
     database_url: SecretStr
+    test_database_url: SecretStr | None = None
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",
