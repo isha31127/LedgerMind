@@ -1,6 +1,8 @@
 import logging
-from collections.abc import Generator
 
+from collections.abc import Generator
+from contextlib import ExitStack
+from app.db.exceptions import DatabaseConnectionError
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
 
@@ -47,10 +49,16 @@ def close_pool() -> None:
 
 
 def get_db_connection() -> Generator[Connection, None, None]:
-    """Acquire a connection and return it to the pool."""
-    with connection_pool.connection() as conn:
-        yield conn
+    """Acquire a connection and safely return it to the pool."""
+    with ExitStack() as stack:
+        try:
+            conn = stack.enter_context(connection_pool.connection())
+        except Exception as exc:
+            raise DatabaseConnectionError(
+                "Unable to acquire database connection."
+            ) from exc
 
+        yield conn
 
 def check_database_connection() -> None:
     """Check PostgreSQL connectivity."""
