@@ -48,3 +48,6 @@ def get_current_user(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="An unexpected internal error occurred.",
         ) from None
+
+
+__all__ = ["get_db_connection", "get_current_user"]
