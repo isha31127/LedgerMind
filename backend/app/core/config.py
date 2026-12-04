@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     ] = "development"
 
     database_url: SecretStr
+    test_database_url: SecretStr | None = None
 
     jwt_secret_key: SecretStr
     jwt_algorithm: str = Field(default="HS256", min_length=1)
