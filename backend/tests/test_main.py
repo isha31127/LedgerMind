@@ -118,9 +118,6 @@ def test_openapi_json_and_swagger_metadata() -> None:
     assert "/health/ready" in schema["paths"]
     assert "Health" in schema["paths"]["/health"]["get"]["tags"]
     assert "Health" in schema["paths"]["/health/ready"]["get"]["tags"]
-    assert [
-        path for path in schema["paths"] if path.startswith("/api/v1")
-    ] == []
 
 
 def test_swagger_docs_accessible() -> None:

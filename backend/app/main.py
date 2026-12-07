@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from app.api.v1.router import api_router
 from app.core.config import settings
+from app.core.exceptions import register_exception_handlers
 from app.db.connection import check_database_connection, close_pool, open_pool
 
 logger = logging.getLogger(__name__)
@@ -57,7 +58,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Register central API router
+# Register shared application exception handlers and central API router
+register_exception_handlers(app)
 app.include_router(api_router, prefix="/api/v1")
 
 
