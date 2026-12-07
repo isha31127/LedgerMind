@@ -6,7 +6,6 @@ LedgerMind uses PostgreSQL with Psycopg 3 for database operations.
 
 All database access should use the shared utilities in `app/db/`.
 
-- No ORM is used.
 - SQL queries must be parameterized.
 - Connections are acquired through the shared connection pool.
 - Multi-query operations should use transactions.
@@ -196,6 +195,5 @@ Never point integration tests at a shared or production database.
 2. Use shared query execution functions.
 3. Parameterize all SQL values.
 4. Use transactions for related multi-query operations.
-5. Do not introduce an ORM.
-6. Coordinate schema changes through the migration process.
-7. Never commit database credentials or `.env` files.
+5. Coordinate schema changes through the migration process.
+6. Never commit database credentials or `.env` files.
