@@ -467,15 +467,14 @@ These tables define roles, permissions, and the relationships used to assign rol
 1. Use PostgreSQL as the relational database.
 2. Use Psycopg to connect FastAPI with PostgreSQL.
 3. Execute raw SQL using parameterized queries.
-4. Do not use an ORM.
-5. Maintain database migration scripts in `backend/app/db/migrations/`.
-6. Use UUID values for primary keys.
-7. Use `TIMESTAMPTZ` for timestamp fields as specified.
-8. Store password hashes, never plaintext passwords.
-9. Never store access tokens, refresh tokens, or credentials in logs.
-10. Enforce user ownership checks when accessing financial records.
-11. Protect audit records from unauthorized modification or deletion.
-12. Avoid storing sensitive statement contents in observability metadata.
+4. Maintain database migration scripts in `backend/app/db/migrations/`.
+5. Use UUID values for primary keys.
+6. Use `TIMESTAMPTZ` for timestamp fields as specified.
+7. Store password hashes, never plaintext passwords.
+8. Never store access tokens, refresh tokens, or credentials in logs.
+9. Enforce user ownership checks when accessing financial records.
+10. Protect audit records from unauthorized modification or deletion.
+11. Avoid storing sensitive statement contents in observability metadata.
 
 ---
 
