@@ -41,11 +41,32 @@ class ConflictError(AppError):
     default_detail = "Operation conflicts with existing records."
 
 
+class PayloadTooLargeError(AppError):
+    """Raised when an uploaded payload exceeds the configured maximum size (413)."""
+
+    status_code = status.HTTP_413_CONTENT_TOO_LARGE
+    default_detail = "Uploaded file exceeds the maximum allowed size."
+
+
+class UnsupportedMediaTypeError(AppError):
+    """Raised when an uploaded file format or MIME type is not supported (415)."""
+
+    status_code = status.HTTP_415_UNSUPPORTED_MEDIA_TYPE
+    default_detail = "Unsupported file type."
+
+
 class DatabaseOperationError(AppError):
     """Raised when a database failure occurs, hiding internal SQL details (500)."""
 
     status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
     default_detail = "An unexpected internal error occurred."
+
+
+class StorageOperationError(AppError):
+    """Raised when saving or cleaning up a file fails, hiding server paths (500)."""
+
+    status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
+    default_detail = "Failed to store the uploaded statement file."
 
 
 async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:

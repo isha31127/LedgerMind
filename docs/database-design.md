@@ -73,9 +73,11 @@ The database is divided into six functional areas:
 | file_name | VARCHAR(255) | NOT NULL |
 | file_type | VARCHAR(10) | CSV / XLSX / PDF |
 | file_path | TEXT | NOT NULL |
-| upload_status | VARCHAR(20) | pending / processing / completed / failed |
+| upload_status | VARCHAR(20) | pending / processing / completed / failed (LM-07 workflow aligns to `UPLOADED`, `VALIDATING`, `VALIDATED`, `PROCESSING`, `COMPLETED`, `FAILED`, `PARTIALLY_COMPLETED`) |
 | total_transactions | INTEGER | DEFAULT 0 |
 | uploaded_at | TIMESTAMPTZ | DEFAULT NOW() |
+
+> **LM-07 Alignment Note:** `001_initial_schema.sql` defines `upload_status` as `VARCHAR(20)` without a `CHECK` constraint, accommodating all LM-07 uppercase lifecycle states (`UPLOADED` → `VALIDATING` → `VALIDATED` → `PROCESSING` → `COMPLETED` / `PARTIALLY_COMPLETED` / `FAILED`). Uploaded file size (`file_size`) is validated and returned in the upload response from the multipart payload without altering `statement_uploads`.
 
 ### 2.5 `transaction_categories`
 

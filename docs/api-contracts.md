@@ -47,6 +47,7 @@ It serves as the shared interface specification for frontend and backend develop
 | Categories | `GET` | `/api/v1/categories/{category_id}` | Get category by ID | `200 OK` |
 | Categories | `PATCH` | `/api/v1/categories/{category_id}` | Partially update a custom category | `200 OK` |
 | Categories | `DELETE` | `/api/v1/categories/{category_id}` | Delete a custom category | `204 No Content` |
+| Statements | `POST` | `/api/v1/statements/upload` | Upload and validate a bank statement file | `201 Created` |
 | Transactions | `POST` | `/api/v1/transactions` | Create a transaction | `201 Created` |
 | Transactions | `GET` | `/api/v1/transactions` | List authenticated user's transactions | `200 OK` |
 | Transactions | `GET` | `/api/v1/transactions/{transaction_id}` | Get transaction by ID | `200 OK` |
@@ -783,3 +784,39 @@ Comparison between the LM-05 Pydantic schemas and these API contracts:
 5. **Category `transaction_type` Compatibility Check:** Confirm whether creating/updating a `transaction` must reject a `category_id` whose `transaction_type` (`debit` vs `credit`) conflicts with the transaction's `transaction_type` (similar to `budgets` requiring `debit` or `both` in `financial_planning_contracts.md` §3.1).
 6. **Transaction `source` on `POST /transactions` and `PATCH /transactions/{id}`:** Confirm whether public API creation should restrict `source` to `"manual"` / `"API"` (preventing clients from spoofing `"CSV"`/`"XLSX"`/`"PDF"`), and whether `source` and `statement_id` should be immutable on `PATCH`.
 7. **Pagination Schema Location:** Confirm whether shared pagination request/response schemas (`PageParams`, `PaginatedResponse[T]`) should be added under `backend/app/schemas/` before router implementation.
+
+---
+
+## 12. Bank Statement Upload Contract (LM-07)
+
+Full lifecycle, validation rules, storage design, duplicate-detection requirements, and logging restrictions are documented in [statement-upload-workflow.md](./statement-upload-workflow.md).
+
+### `POST /api/v1/statements/upload`
+
+- **Authentication:** Required (`Bearer` JWT via `get_current_user`; user ID derived strictly from token).
+- **Content-Type:** `multipart/form-data`
+- **Form Fields:**
+  - `file` (required): Single bank statement file in `.csv` (`text/csv`), `.xlsx` (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`), or `.pdf` (`application/pdf`) format.
+- **Success Response (`201 Created`):**
+
+```json
+{
+  "id": "b7c2f7a0-6e9e-4c9a-9f5b-1c2d3e4f5a6b",
+  "file_name": "hdfc_statement_nov.csv",
+  "file_type": "CSV",
+  "file_size": 2048,
+  "upload_status": "VALIDATED",
+  "total_transactions": 0,
+  "uploaded_at": "2026-12-07T12:30:00Z",
+  "message": "Statement file uploaded and validated successfully. Transaction extraction will run in a future processing stage."
+}
+```
+
+- **Non-Exposed Fields:** `file_path`, internal filesystem paths, extracted financial content, and raw SQL/system exception details are never returned.
+- **Error Responses:**
+  - `400 Bad Request`: Missing file, unsafe/empty filename, 0-byte upload, or malformed CSV/XLSX/PDF content.
+  - `401 Unauthorized`: Missing or invalid Bearer token.
+  - `403 Forbidden`: Authenticated user lacks access permission.
+  - `413 Content Too Large`: File exceeds `MAX_STATEMENT_FILE_SIZE_BYTES` (default 10 MB).
+  - `415 Unsupported Media Type`: Unsupported extension, unsupported/mismatched MIME type, or file signature mismatch.
+  - `500 Internal Server Error`: Storage write or database persistence failure (with automatic file rollback cleanup).
