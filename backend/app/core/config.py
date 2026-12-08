@@ -1,3 +1,4 @@
+
 from pathlib import Path
 from typing import Literal
 
@@ -6,6 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
 class Settings(BaseSettings):
@@ -24,13 +26,21 @@ class Settings(BaseSettings):
     jwt_algorithm: str = Field(default="HS256", min_length=1)
     access_token_expire_minutes: int = Field(default=30, gt=0)
 
-    statement_upload_dir: Path = Field(default=BACKEND_DIR / "storage" / "statements")
-    max_statement_file_size_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+    groq_api_key: SecretStr | None = None
+    groq_model: str | None = None
+
+    statement_upload_dir: Path = Field(
+        default=BACKEND_DIR / "storage" / "statements"
+    )
+    max_statement_file_size_bytes: int = Field(
+        default=10 * 1024 * 1024,
+        gt=0,
+    )
 
     @field_validator("statement_upload_dir")
     @classmethod
     def resolve_statement_upload_dir(cls, value: Path) -> Path:
-        """Resolve relative upload directories against BACKEND_DIR outside any web root."""
+        """Resolve relative upload directories against BACKEND_DIR."""
         if not str(value).strip():
             raise ValueError("STATEMENT_UPLOAD_DIR must not be empty.")
         if not value.is_absolute():
@@ -46,7 +56,7 @@ class Settings(BaseSettings):
         return value
 
     model_config = SettingsConfigDict(
-        env_file=BACKEND_DIR / ".env",
+        env_file=PROJECT_ROOT / ".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
