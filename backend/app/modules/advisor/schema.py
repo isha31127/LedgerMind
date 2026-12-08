@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field,field_validator
 
 
 AdvisorRole = Literal["user", "assistant", "tool"]
@@ -70,3 +70,24 @@ class AdvisorInsightResponse(BaseModel):
     action_payload: dict[str, Any] | None
     status: InsightStatus
     created_at: datetime
+
+class AdvisorChatRequest(BaseModel):
+    session_id: UUID | None = None
+
+    question: str = Field(
+        min_length=1,
+        max_length=5000,
+    )
+    @field_validator("question")
+    @classmethod
+    def validate_question(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Question cannot contain only whitespace.")
+
+        return value.strip()
+
+
+class AdvisorChatResponse(BaseModel):
+    session_id: UUID
+    trace_id: str
+    answer: str

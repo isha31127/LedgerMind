@@ -6,6 +6,8 @@
 # Virtual environments
 .venv/
 venv/
+.env
+backend/.venv/
 
 # Python generated files
 __pycache__/
