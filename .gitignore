@@ -21,3 +21,6 @@ __pycache__/
 # Coverage
 .coverage
 htmlcov/
+
+# Local uploaded statement files
+backend/storage/

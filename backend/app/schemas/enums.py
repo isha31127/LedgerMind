@@ -33,3 +33,23 @@ class TransactionSource(StrEnum):
     PDF = "PDF"
     MANUAL = "manual"
     API = "API"
+
+
+class StatementFileType(StrEnum):
+    """Supported bank statement file formats for upload."""
+
+    CSV = "CSV"
+    XLSX = "XLSX"
+    PDF = "PDF"
+
+
+class StatementUploadStatus(StrEnum):
+    """Workflow lifecycle statuses for uploaded bank statements."""
+
+    UPLOADED = "UPLOADED"
+    VALIDATING = "VALIDATING"
+    VALIDATED = "VALIDATED"
+    PROCESSING = "PROCESSING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    PARTIALLY_COMPLETED = "PARTIALLY_COMPLETED"

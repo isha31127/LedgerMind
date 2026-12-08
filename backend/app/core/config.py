@@ -24,6 +24,19 @@ class Settings(BaseSettings):
     jwt_algorithm: str = Field(default="HS256", min_length=1)
     access_token_expire_minutes: int = Field(default=30, gt=0)
 
+    statement_upload_dir: Path = Field(default=BACKEND_DIR / "storage" / "statements")
+    max_statement_file_size_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+
+    @field_validator("statement_upload_dir")
+    @classmethod
+    def resolve_statement_upload_dir(cls, value: Path) -> Path:
+        """Resolve relative upload directories against BACKEND_DIR outside any web root."""
+        if not str(value).strip():
+            raise ValueError("STATEMENT_UPLOAD_DIR must not be empty.")
+        if not value.is_absolute():
+            return (BACKEND_DIR / value).resolve()
+        return value.resolve()
+
     @field_validator("jwt_secret_key")
     @classmethod
     def validate_jwt_secret_key(cls, value: SecretStr) -> SecretStr:
