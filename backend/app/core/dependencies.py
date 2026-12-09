@@ -22,6 +22,9 @@ oauth2_scheme = OAuth2PasswordBearer(
 )
 
 
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
 def get_db_pool() -> ConnectionPool:
     """Return the shared database connection pool."""
     return connection_pool
