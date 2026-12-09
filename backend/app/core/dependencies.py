@@ -1,16 +1,25 @@
 
+import logging
 from typing import Annotated
-from uuid import UUID
 
 from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import OAuth2PasswordBearer
+from psycopg import Connection
 from psycopg_pool import ConnectionPool
 
-from app.core.security import (
-    TokenValidationError,
-    decode_access_token,
+from app.db.connection import connection_pool, get_db_connection
+from app.modules.auth.schema import UserResponse
+from app.modules.auth.service import (
+    AuthDatabaseError,
+    AuthService,
+    InvalidCredentialsError,
 )
-from app.db.connection import connection_pool
+
+logger = logging.getLogger(__name__)
+
+oauth2_scheme = OAuth2PasswordBearer(
+    tokenUrl="/api/v1/auth/login"
+)
 
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -22,29 +31,32 @@ def get_db_pool() -> ConnectionPool:
 
 
 def get_current_user(
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None,
-        Depends(bearer_scheme),
-    ],
-) -> UUID:
-    """Validate JWT and return the authenticated user's UUID."""
-
-    if credentials is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+    token: Annotated[str, Depends(oauth2_scheme)],
+    conn: Annotated[Connection, Depends(get_db_connection)],
+) -> UserResponse:
+    """Validate the access token and return the authenticated user."""
+    service = AuthService()
 
     try:
-        return decode_access_token(credentials.credentials)
+        return service.get_authenticated_user(conn, token)
 
-    except TokenValidationError:
+    except InvalidCredentialsError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired access token.",
+            detail="Could not validate credentials.",
             headers={"WWW-Authenticate": "Bearer"},
         ) from None
 
+    except AuthDatabaseError:
+        logger.error("Unable to retrieve authenticated user.")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="An unexpected internal error occurred.",
+        ) from None
 
-__all__ = ["get_current_user", "get_db_pool"]
+
+__all__ = [
+    "get_current_user",
+    "get_db_connection",
+    "get_db_pool",
+]
