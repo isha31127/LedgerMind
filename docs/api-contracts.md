@@ -48,6 +48,9 @@ It serves as the shared interface specification for frontend and backend develop
 | Categories | `PATCH` | `/api/v1/categories/{category_id}` | Partially update a custom category | `200 OK` |
 | Categories | `DELETE` | `/api/v1/categories/{category_id}` | Delete a custom category | `204 No Content` |
 | Statements | `POST` | `/api/v1/statements/upload` | Upload and validate a bank statement file | `201 Created` |
+| Statements | `GET` | `/api/v1/statements` | List authenticated user's statement upload metadata | `200 OK` |
+| Statements | `GET` | `/api/v1/statements/{statement_upload_id}` | Get statement upload metadata by ID | `200 OK` |
+| Statements | `PATCH` | `/api/v1/statements/{statement_upload_id}/status` | Transition upload status for an owned statement | `200 OK` |
 | Transactions | `POST` | `/api/v1/transactions` | Create a transaction | `201 Created` |
 | Transactions | `GET` | `/api/v1/transactions` | List authenticated user's transactions | `200 OK` |
 | Transactions | `GET` | `/api/v1/transactions/{transaction_id}` | Get transaction by ID | `200 OK` |
@@ -787,7 +790,7 @@ Comparison between the LM-05 Pydantic schemas and these API contracts:
 
 ---
 
-## 12. Bank Statement Upload Contract (LM-07)
+## 12. Bank Statement Upload & Metadata Contract
 
 Full lifecycle, validation rules, storage design, duplicate-detection requirements, and logging restrictions are documented in [statement-upload-workflow.md](./statement-upload-workflow.md).
 
@@ -797,11 +800,13 @@ Full lifecycle, validation rules, storage design, duplicate-detection requiremen
 - **Content-Type:** `multipart/form-data`
 - **Form Fields:**
   - `file` (required): Single bank statement file in `.csv` (`text/csv`), `.xlsx` (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`), or `.pdf` (`application/pdf`) format.
+  - `account_id` (optional, `UUID`): Associated financial account ID; must exist and belong to the authenticated user (`404 Not Found` otherwise).
 - **Success Response (`201 Created`):**
 
 ```json
 {
   "id": "b7c2f7a0-6e9e-4c9a-9f5b-1c2d3e4f5a6b",
+  "account_id": "2c9d9d9a-1111-4444-8888-aaaaaaaaaaaa",
   "file_name": "hdfc_statement_nov.csv",
   "file_type": "CSV",
   "file_size": 2048,
@@ -817,6 +822,24 @@ Full lifecycle, validation rules, storage design, duplicate-detection requiremen
   - `400 Bad Request`: Missing file, unsafe/empty filename, 0-byte upload, or malformed CSV/XLSX/PDF content.
   - `401 Unauthorized`: Missing or invalid Bearer token.
   - `403 Forbidden`: Authenticated user lacks access permission.
+  - `404 Not Found`: Supplied `account_id` does not exist or belongs to another user.
   - `413 Content Too Large`: File exceeds `MAX_STATEMENT_FILE_SIZE_BYTES` (default 10 MB).
   - `415 Unsupported Media Type`: Unsupported extension, unsupported/mismatched MIME type, or file signature mismatch.
   - `500 Internal Server Error`: Storage write or database persistence failure (with automatic file rollback cleanup).
+
+### `GET /api/v1/statements`
+
+- **Authentication:** Required (`Bearer` JWT).
+- **Query Parameters:** `account_id` (optional `UUID`), `upload_status` (optional `StatementUploadStatus`), `page` (default `1`), `page_size` (default `20`, max `100`).
+- **Response (`200 OK`):** Standard `PaginatedResponse[StatementUploadMetadataResponse]` ordered by `uploaded_at DESC, id DESC`, scoped to `user_id = current_user.id` and omitting `file_path`.
+
+### `GET /api/v1/statements/{statement_upload_id}`
+
+- **Authentication:** Required (`Bearer` JWT).
+- **Response (`200 OK`):** Single `StatementUploadMetadataResponse` record scoped to `current_user.id` (`404 Not Found` if missing or owned by another user).
+
+### `PATCH /api/v1/statements/{statement_upload_id}/status`
+
+- **Authentication:** Required (`Bearer` JWT).
+- **Request Body (`application/json`):** `{"upload_status": "PROCESSING", "total_transactions": 0}` (`total_transactions` optional `>= 0`).
+- **Response (`200 OK`):** Updated `StatementUploadMetadataResponse` (`400 Bad Request` on disallowed lifecycle transition; `404 Not Found` if missing or owned by another user).

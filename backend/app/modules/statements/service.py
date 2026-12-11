@@ -17,12 +17,21 @@ from app.core.exceptions import (
     AppError,
     BusinessValidationError,
     PayloadTooLargeError,
+    ResourceNotFoundError,
     StorageOperationError,
     UnsupportedMediaTypeError,
 )
+from app.modules.accounts.repository import AccountRepository
 from app.modules.statements.repository import StatementRepository
-from app.modules.statements.schema import StatementUploadCreate, StatementUploadResponse
+from app.modules.statements.schema import (
+    StatementUploadCreate,
+    StatementUploadFilterParams,
+    StatementUploadMetadataResponse,
+    StatementUploadResponse,
+    StatementUploadStatusUpdate,
+)
 from app.schemas.enums import StatementFileType, StatementUploadStatus
+from app.schemas.pagination import PaginatedResponse, PaginationParams
 
 logger = logging.getLogger(__name__)
 
@@ -253,6 +262,52 @@ class LocalStatementStorage:
             )
 
 
+_ALLOWED_STATUS_TRANSITIONS: dict[
+    StatementUploadStatus, frozenset[StatementUploadStatus]
+] = {
+    StatementUploadStatus.UPLOADED: frozenset(
+        {
+            StatementUploadStatus.VALIDATING,
+            StatementUploadStatus.VALIDATED,
+            StatementUploadStatus.FAILED,
+        }
+    ),
+    StatementUploadStatus.VALIDATING: frozenset(
+        {
+            StatementUploadStatus.VALIDATED,
+            StatementUploadStatus.FAILED,
+        }
+    ),
+    StatementUploadStatus.VALIDATED: frozenset(
+        {
+            StatementUploadStatus.PROCESSING,
+            StatementUploadStatus.FAILED,
+        }
+    ),
+    StatementUploadStatus.PROCESSING: frozenset(
+        {
+            StatementUploadStatus.COMPLETED,
+            StatementUploadStatus.PARTIALLY_COMPLETED,
+            StatementUploadStatus.FAILED,
+        }
+    ),
+    StatementUploadStatus.PARTIALLY_COMPLETED: frozenset(
+        {
+            StatementUploadStatus.PROCESSING,
+            StatementUploadStatus.COMPLETED,
+            StatementUploadStatus.FAILED,
+        }
+    ),
+    StatementUploadStatus.FAILED: frozenset(
+        {
+            StatementUploadStatus.VALIDATING,
+            StatementUploadStatus.PROCESSING,
+        }
+    ),
+    StatementUploadStatus.COMPLETED: frozenset(),
+}
+
+
 class StatementService:
     """Validation, storage, and metadata persistence for bank statement uploads."""
 
@@ -261,8 +316,10 @@ class StatementService:
         repository: StatementRepository | None = None,
         storage: LocalStatementStorage | None = None,
         max_file_size_bytes: int | None = None,
+        account_repository: AccountRepository | None = None,
     ) -> None:
         self._repo = repository or StatementRepository()
+        self._account_repo = account_repository or AccountRepository()
         self._storage = storage or LocalStatementStorage()
         self._max_file_size_bytes = (
             max_file_size_bytes
@@ -270,29 +327,49 @@ class StatementService:
             else settings.max_statement_file_size_bytes
         )
 
+    def _validate_owned_account(
+        self,
+        conn: Connection,
+        user_id: UUID,
+        account_id: UUID | None,
+    ) -> None:
+        """Ensure an optional associated account exists and belongs to user_id."""
+        if account_id is None:
+            return
+        try:
+            account = self._account_repo.get_by_id_and_user(conn, account_id, user_id)
+        except psycopg.Error as exc:
+            raise map_psycopg_error(exc) from None
+        if account is None:
+            raise ResourceNotFoundError("Account not found.")
+
     def upload_statement(
         self,
         conn: Connection,
         user_id: UUID,
         upload_file: UploadFile | None,
+        *,
+        account_id: UUID | None = None,
     ) -> StatementUploadResponse:
         """Validate, store, and record metadata for a single bank statement upload."""
         validated = validate_uploaded_statement(
             upload_file,
             max_file_size_bytes=self._max_file_size_bytes,
         )
-        statement_id = uuid4()
+        self._validate_owned_account(conn, user_id, account_id)
+
+        statement_upload_id = uuid4()
         relative_path, stored_path = self._storage.save(
             user_id=user_id,
-            statement_id=statement_id,
+            statement_id=statement_upload_id,
             extension=validated.extension,
             content=validated.content,
         )
 
         create_payload = StatementUploadCreate(
-            id=statement_id,
+            id=statement_upload_id,
             user_id=user_id,
-            account_id=None,
+            account_id=account_id,
             file_name=validated.safe_filename,
             file_type=validated.file_type,
             file_path=relative_path,
@@ -317,9 +394,10 @@ class StatementService:
             raise
 
         logger.info(
-            "Statement upload %s stored for user %s (type=%s, size=%d, status=%s)",
+            "Statement upload %s stored for user %s (account=%s, type=%s, size=%d, status=%s)",
             row["id"],
             user_id,
+            account_id,
             row["file_type"],
             validated.file_size,
             row["upload_status"],
@@ -327,6 +405,7 @@ class StatementService:
 
         return StatementUploadResponse(
             id=row["id"],
+            account_id=row["account_id"],
             file_name=row["file_name"],
             file_type=row["file_type"],
             file_size=validated.file_size,
@@ -338,3 +417,87 @@ class StatementService:
                 "Transaction extraction will run in a future processing stage."
             ),
         )
+
+    def list_statement_uploads(
+        self,
+        conn: Connection,
+        user_id: UUID,
+        filters: StatementUploadFilterParams,
+        pagination: PaginationParams,
+    ) -> PaginatedResponse[StatementUploadMetadataResponse]:
+        """List paginated statement upload metadata belonging to user_id."""
+        try:
+            rows, total = self._repo.list_by_user(
+                conn,
+                user_id,
+                filters=filters,
+                limit=pagination.limit,
+                offset=pagination.offset,
+            )
+        except psycopg.Error as exc:
+            raise map_psycopg_error(exc) from None
+        items = [StatementUploadMetadataResponse.model_validate(row) for row in rows]
+        return PaginatedResponse.create(
+            items=items,
+            total=total,
+            page=pagination.page,
+            page_size=pagination.page_size,
+        )
+
+    def get_statement_upload(
+        self,
+        conn: Connection,
+        user_id: UUID,
+        statement_upload_id: UUID,
+    ) -> StatementUploadMetadataResponse:
+        """Retrieve a single statement upload metadata record owned by user_id."""
+        try:
+            row = self._repo.get_by_id_and_user(conn, statement_upload_id, user_id)
+        except psycopg.Error as exc:
+            raise map_psycopg_error(exc) from None
+        if row is None:
+            raise ResourceNotFoundError("Statement upload not found.")
+        return StatementUploadMetadataResponse.model_validate(row)
+
+    def update_upload_status(
+        self,
+        conn: Connection,
+        user_id: UUID,
+        statement_upload_id: UUID,
+        payload: StatementUploadStatusUpdate,
+    ) -> StatementUploadMetadataResponse:
+        """Validate lifecycle transition and persist updated upload_status."""
+        existing = self.get_statement_upload(conn, user_id, statement_upload_id)
+        allowed_targets = _ALLOWED_STATUS_TRANSITIONS[existing.upload_status]
+        if payload.upload_status not in allowed_targets:
+            raise BusinessValidationError(
+                f"Cannot transition statement upload status from "
+                f"'{existing.upload_status.value}' to '{payload.upload_status.value}'."
+            )
+
+        try:
+            updated = self._repo.update_status(
+                conn,
+                statement_upload_id,
+                user_id,
+                payload.upload_status,
+                total_transactions=payload.total_transactions,
+            )
+            if updated is None:
+                raise ResourceNotFoundError("Statement upload not found.")
+            conn.commit()
+        except AppError:
+            conn.rollback()
+            raise
+        except psycopg.Error as exc:
+            conn.rollback()
+            raise map_psycopg_error(exc) from None
+
+        logger.info(
+            "Statement upload %s transitioned status %s -> %s for user %s",
+            statement_upload_id,
+            existing.upload_status.value,
+            payload.upload_status.value,
+            user_id,
+        )
+        return StatementUploadMetadataResponse.model_validate(updated)
