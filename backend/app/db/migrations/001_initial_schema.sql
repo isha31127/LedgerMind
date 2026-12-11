@@ -1,7 +1,4 @@
--- LedgerMind - Initial Schema Migration
--- Migration: 001_initial_schema
 -- Section 1: Core and Expense Analysis
-
 -- 1. Users
 CREATE TABLE users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -83,11 +80,7 @@ CREATE TABLE recurring_transactions (
     detection_method VARCHAR(20),
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
-
--- =========================================================
 -- Section 2: Budget Planning
--- =========================================================
-
 CREATE TABLE budgets (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID REFERENCES users(id),
@@ -99,11 +92,7 @@ CREATE TABLE budgets (
     alert_threshold NUMERIC(5, 2) DEFAULT 80,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
-
--- =========================================================
 -- Section 3: Financial Goals
--- =========================================================
-
 CREATE TABLE financial_goals (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID REFERENCES users(id),
@@ -118,6 +107,7 @@ CREATE TABLE financial_goals (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- Goal Contributions
 CREATE TABLE goal_contributions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     goal_id UUID REFERENCES financial_goals(id),
@@ -125,11 +115,7 @@ CREATE TABLE goal_contributions (
     contribution_date TIMESTAMPTZ NOT NULL,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
-
--- =========================================================
 -- Section 4: Investment Research
--- =========================================================
-
 CREATE TABLE investment_research_notes (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID REFERENCES users(id),
@@ -141,11 +127,7 @@ CREATE TABLE investment_research_notes (
     research_source JSONB,
     researched_at TIMESTAMPTZ DEFAULT NOW()
 );
-
--- =========================================================
 -- Section 5: Autonomous Financial Advisor
--- =========================================================
-
 CREATE TABLE advisor_sessions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID REFERENCES users(id),
@@ -154,6 +136,7 @@ CREATE TABLE advisor_sessions (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- Advisor Messages
 CREATE TABLE advisor_messages (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     session_id UUID REFERENCES advisor_sessions(id),
@@ -165,6 +148,7 @@ CREATE TABLE advisor_messages (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- Advisor Insights
 CREATE TABLE advisor_insights (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID REFERENCES users(id),
@@ -178,11 +162,8 @@ CREATE TABLE advisor_insights (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- =========================================================
 -- Section 6: Observability
--- =========================================================
-
--- 15. Audit Logs
+-- Audit Logs
 CREATE TABLE audit_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     actor_user_id UUID REFERENCES users(id),
@@ -197,7 +178,7 @@ CREATE TABLE audit_logs (
     created_at TIMESTAMPTZ NOT NULL
 );
 
--- 16. Authentication Events
+-- Authentication Events
 CREATE TABLE authentication_events (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID REFERENCES users(id),
@@ -211,7 +192,7 @@ CREATE TABLE authentication_events (
     created_at TIMESTAMPTZ NOT NULL
 );
 
--- 17. Agent Execution Logs
+-- Agent Execution Logs
 CREATE TABLE agent_execution_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID REFERENCES users(id),
@@ -228,7 +209,7 @@ CREATE TABLE agent_execution_logs (
     metadata JSONB
 );
 
--- 18. Statement Processing Logs
+-- Statement Processing Logs
 CREATE TABLE statement_processing_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     statement_upload_id UUID NOT NULL REFERENCES statement_uploads(id),
@@ -243,7 +224,7 @@ CREATE TABLE statement_processing_logs (
     created_at TIMESTAMPTZ NOT NULL
 );
 
--- 19. Application Logs
+-- Application Logs
 CREATE TABLE application_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     level VARCHAR(20) NOT NULL,
@@ -261,12 +242,8 @@ CREATE TABLE application_logs (
     metadata JSONB,
     created_at TIMESTAMPTZ NOT NULL
 );
-
--- =========================================================
 -- Section 7: Role-Based Access Control (RBAC)
--- =========================================================
-
--- 20. Roles
+-- Roles
 CREATE TABLE roles (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(50) UNIQUE NOT NULL,
@@ -274,7 +251,7 @@ CREATE TABLE roles (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 21. Permissions
+-- Permissions
 CREATE TABLE permissions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(100) UNIQUE NOT NULL,
@@ -284,7 +261,7 @@ CREATE TABLE permissions (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 22. User Roles
+-- User Roles
 CREATE TABLE user_roles (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES users(id),
@@ -294,7 +271,7 @@ CREATE TABLE user_roles (
     CONSTRAINT uq_user_roles UNIQUE (user_id, role_id)
 );
 
--- 23. Role Permissions
+-- Role Permissions
 CREATE TABLE role_permissions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     role_id UUID NOT NULL REFERENCES roles(id),
