@@ -50,12 +50,14 @@ Optional MIME parameters (such as `; charset=utf-8` on `text/csv`) are stripped 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `file` | Binary (`UploadFile`) | Yes | Single bank statement file in `.csv`, `.xlsx`, or `.pdf` format |
+| `account_id` | `UUID` | No | Optional financial account ID; validated via `accounts` ownership check (`404` if not owned/found) |
 
 ### Response Schema (`201 Created`)
 
 ```json
 {
   "id": "b7c2f7a0-6e9e-4c9a-9f5b-1c2d3e4f5a6b",
+  "account_id": "2c9d9d9a-1111-4444-8888-aaaaaaaaaaaa",
   "file_name": "hdfc_statement_nov.csv",
   "file_type": "CSV",
   "file_size": 2048,
@@ -82,6 +84,7 @@ The upload response **must never expose**:
 | `400 Bad Request` | Missing `file` field, missing/unsafe filename (`..`, NUL byte), empty file (`0` bytes), or corrupted/malformed CSV/XLSX/PDF payload |
 | `401 Unauthorized` | Missing, malformed, expired, or invalid JWT credentials |
 | `403 Forbidden` | Authenticated caller lacks permission to perform the operation |
+| `404 Not Found` | Supplied `account_id` does not exist or belongs to another user |
 | `413 Content Too Large` | Uploaded file exceeds `MAX_STATEMENT_FILE_SIZE_BYTES` (default `10485760` bytes / 10 MB) |
 | `415 Unsupported Media Type` | Unsupported extension, unsupported/mismatched MIME type, or file content signature mismatch |
 | `500 Internal Server Error` | Unexpected storage I/O failure or database persistence error |
