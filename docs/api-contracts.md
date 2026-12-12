@@ -738,6 +738,196 @@ The following capabilities are **not** part of the current MVP specification and
 - Client-selectable `sort_by` and `sort_order` parameters
 
 ---
+## 10. Investment Research API
+
+### 10.1 Overview
+
+The Investment Research module allows authenticated users to store, retrieve, and list investment research records.
+
+The module uses the `investment_research_notes` table and follows user-level data ownership.
+
+**Scope:**
+- Create and store investment research records.
+- Retrieve a research record by its ID.
+- List research records belonging to the authenticated user.
+- Filter research records using supported query parameters.
+
+**Out of scope:**
+- Live market data retrieval.
+- External market/news provider integration.
+- AI-generated investment predictions.
+- Personalized investment recommendations.
+- Updating or deleting existing research records.
+
+### 10.2 Authentication
+
+All Investment Research endpoints require HTTP Bearer authentication.
+
+The authenticated user's UUID must be obtained from the authentication dependency. Clients must never provide or override `user_id`.
+
+### 10.3 Create Investment Research Record
+
+- **Method & URL:** `POST /api/v1/investments/research`
+- **Description:** Creates and stores an investment research record for the authenticated user.
+- **Authentication:** Required (`Bearer <access_token>`).
+- **Path Parameters:** None.
+- **Query Parameters:** None.
+
+**Request Body (`InvestmentResearchCreate`):**
+
+```json
+{
+  "ticker_symbol": "RELIANCE",
+  "asset_name": "Reliance Industries",
+  "asset_class": "equity",
+  "sentiment": "bullish",
+  "summary": "The research indicates positive business growth prospects.",
+  "research_source": [
+    {
+      "name": "Company Annual Report",
+      "url": "https://example.com/annual-report"
+    }
+  ]
+}
+```
+
+**Field specifications:**
+
+| Field | Type | Required | Validation |
+|---|---|---|---|
+| ticker_symbol | string | Yes | 1–30 characters |
+| asset_name | string | No | Maximum 150 characters; nullable |
+| asset_class | string | Yes | equity, mutual_fund, gold, index |
+| sentiment | string | Yes | bullish, neutral, bearish |
+| summary | string | Yes | Non-empty text |
+| research_source | JSON object/array | No | Nullable JSONB data |
+
+`id`, `user_id`, and `researched_at` are generated or assigned by the server and must not be accepted from the client.
+
+- **Success Status:** `201 Created`
+
+**Response Body (`InvestmentResearchResponse`):**
+
+```json
+{
+  "id": "33333333-4444-4555-8666-777777777777",
+  "user_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+  "ticker_symbol": "RELIANCE",
+  "asset_name": "Reliance Industries",
+  "asset_class": "equity",
+  "sentiment": "bullish",
+  "summary": "The research indicates positive business growth prospects.",
+  "research_source": [
+    {
+      "name": "Company Annual Report",
+      "url": "https://example.com/annual-report"
+    }
+  ],
+  "researched_at": "2026-12-12T10:30:00Z"
+}
+```
+
+**Error Responses:**
+- `401 Unauthorized` — Missing or invalid authentication.
+- `422 Unprocessable Entity` — Invalid ticker symbol, asset class, sentiment, or request payload.
+- `500 Internal Server Error` — Unexpected database or server error.
+
+---
+
+### 10.4 Get Investment Research Record
+
+- **Method & URL:** `GET /api/v1/investments/research/{research_id}`
+- **Description:** Retrieves a specific research record owned by the authenticated user.
+- **Authentication:** Required (`Bearer <access_token>`).
+
+**Path Parameters:**
+
+| Parameter | Type | Description |
+|---|---|---|
+| research_id | UUID | Unique research record ID |
+
+**Query Parameters:** None.
+
+- **Success Status:** `200 OK`
+- **Response Body:** `InvestmentResearchResponse`.
+
+**Error Responses:**
+- `401 Unauthorized` — Missing or invalid authentication.
+- `404 Not Found` — Record does not exist or does not belong to the authenticated user.
+- `500 Internal Server Error` — Unexpected database or server error.
+
+---
+
+### 10.5 List Investment Research Records
+
+- **Method & URL:** `GET /api/v1/investments/research`
+- **Description:** Lists investment research records belonging to the authenticated user.
+- **Authentication:** Required (`Bearer <access_token>`).
+
+**Query Parameters:**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| page | integer | 1 | Page number; minimum 1 |
+| page_size | integer | 20 | Records per page; range 1–100 |
+| ticker_symbol | string | None | Exact ticker symbol match |
+| asset_class | string | None | Filter by supported asset class |
+| sentiment | string | None | Filter by sentiment |
+| start_date | datetime | None | Filter records researched on or after this timestamp |
+| end_date | datetime | None | Filter records researched on or before this timestamp |
+
+If `start_date` is later than `end_date`, the API returns `400 Bad Request`.
+
+**Deterministic Default Ordering:**
+- `researched_at DESC`
+- `id DESC` as a tie-breaker.
+
+**Success Status:** `200 OK`
+
+**Response Body (`InvestmentResearchListResponse`):**
+
+```json
+{
+  "items": [
+    {
+      "id": "33333333-4444-4555-8666-777777777777",
+      "user_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "ticker_symbol": "RELIANCE",
+      "asset_name": "Reliance Industries",
+      "asset_class": "equity",
+      "sentiment": "bullish",
+      "summary": "The research indicates positive business growth prospects.",
+      "research_source": null,
+      "researched_at": "2026-12-12T10:30:00Z"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "page_size": 20,
+  "total_pages": 1
+}
+```
+
+**Error Responses:**
+- `401 Unauthorized` — Missing or invalid authentication.
+- `400 Bad Request` — Invalid date range.
+- `422 Unprocessable Entity` — Invalid query parameter values.
+- `500 Internal Server Error` — Unexpected database or server error.
+
+---
+
+### 10.6 Ownership and Data Integrity Rules
+
+1. Every research record must belong to an authenticated user.
+2. The `user_id` must be obtained from the authentication dependency.
+3. All retrieval and listing queries must be scoped to the authenticated user's UUID.
+4. A user must not be able to retrieve another user's research records.
+5. All SQL queries must use parameterized statements.
+6. The `research_source` field must be stored and retrieved as PostgreSQL JSONB.
+7. The `researched_at` timestamp must be generated by the server/database.
+8. Database-generated and immutable fields must not be accepted in request schemas.
+9. Research records are read-only after creation in the LM-18 MVP.
+10. The module must not generate investment recommendations or guarantee investment returns.
 
 ## 10. Ownership and Authorization Rules
 
