@@ -6,7 +6,7 @@ from app.modules.categories.router import router as categories_router
 from app.modules.statements.router import router as statements_router
 from app.modules.transactions.router import router as transactions_router
 from app.modules.advisor.router import router as advisor_router
-
+from app.modules.investments.router import router as investment_router
 # Central router for all API v1 modules.
 api_router = APIRouter()
 api_router.include_router(auth_router)
@@ -15,3 +15,4 @@ api_router.include_router(categories_router)
 api_router.include_router(statements_router)
 api_router.include_router(transactions_router)
 api_router.include_router(advisor_router)
+api_router.include_router(investment_router)
