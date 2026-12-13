@@ -1,4 +1,3 @@
-from datetime import datetime
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -6,7 +5,7 @@ from pydantic import BaseModel
 from app.core.exceptions import BusinessValidationError
 from app.modules.transactions.schema import MerchantName, TransactionCreate
 from app.schemas.enums import TransactionSource, TransactionType
-from app.schemas.validators import PositiveNumeric15_2, RequestSchema
+from app.schemas.validators import PositiveNumeric15_2, RequestSchema, UTCDateTime
 
 
 class TransactionCreateRequest(RequestSchema):
@@ -19,7 +18,7 @@ class TransactionCreateRequest(RequestSchema):
     transaction_type: TransactionType
     merchant: MerchantName | None = None
     description: str | None = None
-    transaction_date: datetime
+    transaction_date: UTCDateTime
     source: TransactionSource
 
     def to_create_schema(self, user_id: UUID) -> TransactionCreate:
@@ -44,8 +43,8 @@ class TransactionFilterParams(BaseModel):
     account_id: UUID | None = None
     category_id: UUID | None = None
     transaction_type: TransactionType | None = None
-    start_date: datetime | None = None
-    end_date: datetime | None = None
+    start_date: UTCDateTime | None = None
+    end_date: UTCDateTime | None = None
 
     def validate_date_range(self) -> None:
         """Ensure start_date is not later than end_date when both are supplied."""

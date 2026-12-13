@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
+from app.modules.transactions.request_schema import TransactionFilterParams
 from app.modules.transactions.schema import (
     TransactionCreate,
     TransactionResponse,
@@ -71,7 +72,7 @@ def test_nullable_statement_id_and_category_id() -> None:
         0,
         "0",
         "0.00",
-        Decimal("0"),
+        Decimal(0),
         Decimal("-0.01"),
         -100,
         "-50.25",
@@ -90,7 +91,7 @@ def test_transaction_rejects_zero_and_negative_amounts(bad_amount: object) -> No
         10.123,
         Decimal("0.001"),
         Decimal("9999999999999.999"),
-        Decimal("10000000000000"),
+        Decimal(10000000000000),
         Decimal("10000000000000.00"),
         Decimal("NaN"),
         Decimal("Infinity"),
@@ -250,3 +251,86 @@ def test_transaction_response_serialization_from_psycopg_dict() -> None:
     assert response.transaction_type is TransactionType.CREDIT
     assert response.source is TransactionSource.API
     assert response.created_at == row["created_at"]
+
+@pytest.mark.parametrize(
+    ("input_date", "expected_date"),
+    [
+        (
+            "2026-12-14T10:30:00Z",
+            datetime(2026, 12, 14, 10, 30, tzinfo=UTC),
+        ),
+        (
+            "2026-12-14T16:00:00+05:30",
+            datetime(2026, 12, 14, 10, 30, tzinfo=UTC),
+        ),
+    ],
+)
+def test_transaction_date_normalized_to_utc(
+    input_date: str,
+    expected_date: datetime,
+) -> None:
+    payload = {
+        **_base_transaction_payload(),
+        "transaction_date": input_date,
+    }
+
+    tx = TransactionCreate(**payload)
+
+    assert tx.transaction_date == expected_date
+    assert tx.transaction_date.tzinfo == UTC
+
+
+def test_transaction_rejects_naive_datetime() -> None:
+    payload = {
+        **_base_transaction_payload(),
+        "transaction_date": "2026-12-14T10:30:00",
+    }
+
+    with pytest.raises(ValidationError):
+        TransactionCreate(**payload)
+
+
+def test_transaction_update_normalizes_datetime_to_utc() -> None:
+    update = TransactionUpdate(
+        transaction_date="2026-12-14T16:00:00+05:30"
+    )
+
+    assert update.transaction_date == datetime(
+        2026, 12, 14, 10, 30, tzinfo=UTC
+    )
+
+
+def test_transaction_update_rejects_naive_datetime() -> None:
+    with pytest.raises(ValidationError):
+        TransactionUpdate(transaction_date="2026-12-14T10:30:00")
+
+
+def test_transaction_filter_dates_normalized_to_utc() -> None:
+    filters = TransactionFilterParams(
+        start_date="2026-12-14T16:00:00+05:30",
+        end_date="2026-12-15T10:00:00Z",
+    )
+
+    assert filters.start_date == datetime(
+        2026, 12, 14, 10, 30, tzinfo=UTC
+    )
+    assert filters.end_date == datetime(
+        2026, 12, 15, 10, 0, tzinfo=UTC
+    )
+
+
+@pytest.mark.parametrize("field", ["start_date", "end_date"])
+def test_transaction_filter_rejects_naive_datetime(field: str) -> None:
+    with pytest.raises(ValidationError):
+        TransactionFilterParams(**{field: "2026-12-14T10:30:00"})
+
+def test_transaction_update_normalizes_datetime_to_utc() -> None:
+    update = TransactionUpdate(
+        transaction_date="2026-12-14T16:00:00+05:30"
+    )
+    assert update.transaction_date == datetime(2026, 12, 14, 10, 30, tzinfo=UTC)
+
+
+def test_transaction_update_rejects_naive_datetime() -> None:
+    with pytest.raises(ValidationError):
+        TransactionUpdate(transaction_date="2026-12-14T10:30:00")
