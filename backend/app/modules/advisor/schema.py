@@ -5,6 +5,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field,field_validator
 
+ExecutionType = Literal["AGENT", "TOOL"]
+
+ExecutionStatus = Literal["RUNNING", "SUCCESS", "FAILED"]
+
+FinalExecutionStatus = Literal["SUCCESS", "FAILED"]
+
 
 AdvisorRole = Literal["user", "assistant", "tool"]
 
@@ -29,6 +35,51 @@ class AdvisorSessionCreate(BaseModel):
         max_length=200
     )
 
+class AdvisorExecutionResponse(BaseModel):
+    """
+    Response schema for a single advisor execution.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    user_id: UUID | None
+
+    agent_name: str
+    execution_type: ExecutionType
+
+    parent_execution_id: UUID | None
+
+    status: ExecutionStatus
+    trace_id: str | None
+
+    started_at: datetime
+    completed_at: datetime | None
+
+    duration_ms: int | None
+
+    error_code: str | None
+    error_message: str | None
+
+    metadata: dict[str, Any] | None = None
+
+class AdvisorExecutionListResponse(BaseModel):
+    """
+    Response schema for a collection of advisor executions.
+    """
+
+    executions: list[AdvisorExecutionResponse]
+    total: int
+
+class AdvisorExecutionStatusUpdate(BaseModel):
+    """
+    Schema for an internal execution status update.
+    """
+
+    status: FinalExecutionStatus
+
+    error_code: str | None = None
+    error_message: str | None = None
 
 class AdvisorSessionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)

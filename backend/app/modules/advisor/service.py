@@ -11,8 +11,68 @@ from app.observability.execution_tracker import (
     finish_execution,
     start_execution,
 )
+from app.modules.advisor.schema import (
+    AdvisorExecutionResponse,
+    AdvisorExecutionListResponse,
+)
 
 logger = logging.getLogger(__name__)
+
+def get_execution_status(
+    pool: ConnectionPool,
+    user_id: UUID,
+    execution_id: UUID,
+) -> AdvisorExecutionResponse | None:
+    """
+    Retrieve an execution belonging to the authenticated user.
+    """
+
+    with pool.connection() as conn:
+        execution = repository.get_execution(
+            conn=conn,
+            execution_id=execution_id,
+            user_id=user_id,
+        )
+
+    if execution is None:
+        return None
+
+    return AdvisorExecutionResponse.model_validate(execution)
+
+def list_user_executions(
+    pool: ConnectionPool,
+    user_id: UUID,
+    limit: int = 50,
+    offset: int = 0,
+) -> AdvisorExecutionListResponse:
+    """
+    Retrieve paginated execution history for an authenticated user.
+    """
+
+    with pool.connection() as conn:
+        executions = repository.get_user_executions(
+            conn=conn,
+            user_id=user_id,
+            limit=limit,
+            offset=offset,
+        )
+
+        total = repository.count_user_executions(
+            conn=conn,
+            user_id=user_id,
+        )
+
+    execution_responses = [
+        AdvisorExecutionResponse.model_validate(execution)
+        for execution in executions
+    ]
+
+    return AdvisorExecutionListResponse(
+        executions=execution_responses,
+        total=total,
+    )
+
+
 
 
 def chat_with_advisor(
@@ -121,15 +181,39 @@ def chat_with_advisor(
             "answer": answer,
         }
 
-    except Exception as exc:
-        logger.exception("Advisor workflow execution failed.")
+    except Exception:
+        logger.exception("Advisor execution failed")
 
-        finish_execution(
-            pool=pool,
-            execution_id=execution_id,
-            status="FAILED",
-            error_code=type(exc).__name__,
-            error_message="Advisor execution failed.",
+    finish_execution(
+        pool=pool,
+        execution_id=execution["id"],
+        status="FAILED",
+        error_code="ADVISOR_EXECUTION_FAILED",
+        error_message="Advisor execution failed.",
+    )
+
+    raise
+
+def get_trace_executions(
+    pool: ConnectionPool,
+    user_id: UUID,
+    trace_id: str,
+) -> list[AdvisorExecutionResponse]:
+    """
+    Retrieve all executions associated with a workflow trace.
+    """
+
+    if not trace_id or len(trace_id) > 64:
+        raise ValueError("Invalid trace ID.")
+
+    with pool.connection() as conn:
+        executions = repository.get_trace_executions(
+            conn=conn,
+            trace_id=trace_id,
+            user_id=user_id,
         )
 
-        raise
+    return [
+        AdvisorExecutionResponse.model_validate(execution)
+        for execution in executions
+    ]

@@ -89,3 +89,4 @@ langchain-core==1.6.6
 psycopg2-binary==2.9.13
 psycopg-pool==3.3.3
 pwdlib==0.4.2
+pytest == 9.2.0
