@@ -2,7 +2,7 @@ from enum import StrEnum
 
 
 class AccountType(StrEnum):
-    """Supported financial account types from docs/database-design.md."""
+    """Supported financial account types"""
 
     BANK = "bank"
     CREDIT_CARD = "credit_card"
