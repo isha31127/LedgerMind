@@ -8,10 +8,13 @@ from fastapi import (
     Depends,
     HTTPException,
     status,
+    Query,
+
 )
 from psycopg_pool import ConnectionPool
-
+from app.modules.auth.schema import UserResponse
 from app.core.dependencies import get_current_user, get_db_pool
+from app.modules.advisor import service
 from app.modules.advisor import repository
 from app.modules.advisor.schema import (
     AdvisorChatRequest,
@@ -19,6 +22,8 @@ from app.modules.advisor.schema import (
     AdvisorMessageResponse,
     AdvisorSessionCreate,
     AdvisorSessionResponse,
+    AdvisorExecutionListResponse,
+    AdvisorExecutionResponse
 )
 from app.modules.advisor.service import chat_with_advisor
 
@@ -202,3 +207,94 @@ def advisor_chat(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Financial advisor is temporarily unavailable.",
         ) from None
+
+@router.get(
+    "/executions",
+    response_model=AdvisorExecutionListResponse,
+)
+def get_user_executions(
+    current_user: Annotated[
+        UserResponse,
+        Depends(get_current_user),
+    ],
+    pool: Annotated[
+        ConnectionPool,
+        Depends(get_db_pool),
+    ],
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+):
+    """
+    Retrieve execution history for the authenticated user.
+    """
+
+    return service.list_user_executions(
+        pool=pool,
+        user_id=current_user.id,
+        limit=limit,
+        offset=offset,
+    )
+@router.get(
+    "/executions/{execution_id}",
+    response_model=AdvisorExecutionResponse,
+)
+def get_execution(
+    execution_id: UUID,
+    current_user: Annotated[
+        UserResponse,
+        Depends(get_current_user),
+    ],
+    pool: Annotated[
+        ConnectionPool,
+        Depends(get_db_pool),
+    ],
+):
+    """
+    Retrieve one execution belonging to the authenticated user.
+    """
+
+    execution = service.get_execution_status(
+        pool=pool,
+        user_id=current_user.id,
+        execution_id=execution_id,
+    )
+
+    if execution is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Execution not found.",
+        )
+
+    return execution
+@router.get(
+    "/executions/trace/{trace_id}",
+    response_model=list[AdvisorExecutionResponse],
+)
+def get_execution_trace(
+    trace_id: str,
+    current_user: Annotated[
+        UserResponse,
+        Depends(get_current_user),
+    ],
+    pool: Annotated[
+        ConnectionPool,
+        Depends(get_db_pool),
+    ],
+):
+    """
+    Retrieve all executions associated with a workflow trace.
+    """
+
+    try:
+        return service.get_trace_executions(
+            pool=pool,
+            user_id=current_user.id,
+            trace_id=trace_id,
+        )
+
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid trace ID.",
+        )
+
