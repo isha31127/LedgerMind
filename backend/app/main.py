@@ -11,6 +11,11 @@ from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.db.connection import check_database_connection, close_pool, open_pool
 
+from app.core.logging_config import configure_logging
+from app.core.exception_handlers import global_exception_handler
+from app.middleware.request_id import RequestIDMiddleware
+
+
 logger = logging.getLogger(__name__)
 
 APP_TITLE = (
