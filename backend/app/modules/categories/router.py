@@ -10,6 +10,7 @@ from app.modules.auth.schema import UserResponse
 from app.modules.categories.request_schema import CategoryCreateRequest
 from app.modules.categories.schema import CategoryResponse, CategoryUpdate
 from app.modules.categories.service import CategoryService
+from app.schemas.enums import CategoryTransactionType
 from app.schemas.pagination import PaginatedResponse, PaginationParams
 
 router = APIRouter(prefix="/categories", tags=["Categories"])
@@ -51,12 +52,18 @@ def list_categories(
     current_user: Annotated[UserResponse, Depends(get_current_user)],
     conn: Annotated[Connection, Depends(get_db_connection)],
     service: Annotated[CategoryService, Depends(get_category_service)],
+    transaction_type: CategoryTransactionType | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> PaginatedResponse[CategoryResponse]:
     """List shared system categories and the user's custom categories."""
     pagination = PaginationParams(page=page, page_size=page_size)
-    return service.list_categories(conn, current_user.id, pagination)
+    return service.list_categories(
+        conn,
+        current_user.id,
+        pagination,
+        transaction_type=transaction_type,
+    )
 
 
 @router.get(
@@ -98,14 +105,18 @@ def update_category(
     "/{category_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete custom category",
-    description="Delete a custom category owned by the authenticated user.",
+    description=(
+        "Delete a custom category owned by the authenticated user. If it is "
+        "in use, pass reassign_to to move its records first."
+    ),
 )
 def delete_category(
     category_id: UUID,
     current_user: Annotated[UserResponse, Depends(get_current_user)],
     conn: Annotated[Connection, Depends(get_db_connection)],
     service: Annotated[CategoryService, Depends(get_category_service)],
+    reassign_to: UUID | None = Query(default=None),
 ) -> Response:
     """Delete a user-owned custom category."""
-    service.delete_category(conn, current_user.id, category_id)
+    service.delete_category(conn, current_user.id, category_id, reassign_to)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

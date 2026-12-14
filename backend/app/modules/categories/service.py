@@ -7,6 +7,7 @@ from psycopg import Connection
 from app.core.db_helpers import map_psycopg_error
 from app.core.exceptions import (
     AppError,
+    BusinessValidationError,
     ConflictError,
     ForbiddenOperationError,
     ResourceNotFoundError,
@@ -14,6 +15,7 @@ from app.core.exceptions import (
 from app.modules.categories.repository import CategoryRepository
 from app.modules.categories.request_schema import CategoryCreateRequest
 from app.modules.categories.schema import CategoryResponse, CategoryUpdate
+from app.schemas.enums import CategoryTransactionType
 from app.schemas.pagination import PaginatedResponse, PaginationParams
 
 
@@ -71,6 +73,8 @@ class CategoryService:
         conn: Connection,
         user_id: UUID,
         pagination: PaginationParams,
+        *,
+        transaction_type: CategoryTransactionType | None = None,
     ) -> PaginatedResponse[CategoryResponse]:
         """List shared system categories and the user's custom categories."""
         try:
@@ -79,6 +83,7 @@ class CategoryService:
                 user_id,
                 limit=pagination.limit,
                 offset=pagination.offset,
+                transaction_type=transaction_type,
             )
         except psycopg.Error as exc:
             raise map_psycopg_error(exc) from None
@@ -127,6 +132,16 @@ class CategoryService:
                 exclude_id=category_id,
             ):
                 raise ConflictError("A category with this name already exists.")
+            new_type = updates.get("transaction_type")
+            if (
+                new_type is not None
+                and new_type != existing["transaction_type"]
+                and new_type != CategoryTransactionType.BOTH
+                and self._repo.is_referenced(conn, category_id)
+            ):
+                raise ConflictError(
+                    "A category that is in use can only change its type to 'both'."
+                )
             row = self._repo.update(conn, category_id, user_id, updates)
             if row is None:
                 raise ResourceNotFoundError("Category not found.")
@@ -142,15 +157,53 @@ class CategoryService:
             ) from None
         return CategoryResponse.model_validate(row)
 
+    def _reassign(
+        self,
+        conn: Connection,
+        user_id: UUID,
+        source: dict[str, Any],
+        target_id: UUID,
+    ) -> None:
+        source_id = source["id"]
+        if target_id == source_id:
+            raise BusinessValidationError(
+                "reassign_to must be a different category."
+            )
+        target = self._repo.get_accessible_by_id(conn, target_id, user_id)
+        if target is None:
+            raise ResourceNotFoundError("Replacement category not found.")
+        if target["transaction_type"] not in (
+            source["transaction_type"],
+            CategoryTransactionType.BOTH,
+        ):
+            raise BusinessValidationError(
+                "Replacement category must have the same type or be 'both'."
+            )
+        if self._repo.has_budget_conflict(conn, user_id, source_id, target_id):
+            raise ConflictError(
+                "Both categories have a budget for the same period. "
+                "Delete one of the budgets first."
+            )
+        self._repo.reassign_references(conn, user_id, source_id, target_id)
+
     def delete_category(
         self,
         conn: Connection,
         user_id: UUID,
         category_id: UUID,
+        reassign_to: UUID | None = None,
     ) -> None:
-        """Delete a user-owned custom category safely."""
+        """Delete a custom category, optionally moving its records first.
+
+        Reassignment and deletion share one transaction. Without reassign_to,
+        the foreign keys reject deletion of a category that is in use.
+        """
         try:
-            self._require_owned_custom_category(conn, category_id, user_id)
+            category = self._require_owned_custom_category(
+                conn, category_id, user_id
+            )
+            if reassign_to is not None:
+                self._reassign(conn, user_id, category, reassign_to)
             deleted = self._repo.delete(conn, category_id, user_id)
             if not deleted:
                 raise ResourceNotFoundError("Category not found.")
@@ -163,6 +216,7 @@ class CategoryService:
             raise map_psycopg_error(
                 exc,
                 conflict_detail=(
-                    "Cannot delete category because existing records reference it."
+                    "Category is in use. Pass reassign_to=<category_id> "
+                    "to move its records before deleting."
                 ),
             ) from None
