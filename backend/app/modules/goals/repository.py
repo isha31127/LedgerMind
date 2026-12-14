@@ -1,6 +1,7 @@
 
 from typing import Any
 from uuid import UUID, uuid4
+from decimal import Decimal
 
 from psycopg import Connection
 
@@ -204,6 +205,27 @@ class GoalRepository:
             """,
             (goal_id, user_id),
         )
+
+    def get_total_contributed(
+    self,
+    conn: Connection,
+    goal_id: UUID,
+    ) -> Decimal:
+        """Calculate the total amount contributed towards a goal."""
+        row = fetch_one_dict(
+            conn,
+            """
+            SELECT COALESCE(SUM(amount), 0) AS total_contributed
+            FROM goal_contributions
+            WHERE goal_id = %s
+            """,
+            (goal_id,),
+        )
+
+        if row is None:
+            return Decimal("0.00")
+
+        return Decimal(str(row["total_contributed"]))
 
     def create_contribution(
         self,

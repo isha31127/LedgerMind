@@ -81,6 +81,9 @@ class GoalResponse(GoalBase):
     description: str | None
     target_amount: Decimal
     current_amount: Decimal
+    total_contributed: Decimal
+    remaining_amount: Decimal
+    completion_percentage: Decimal
     monthly_contribution: Decimal
     target_date: datetime | None
     priority: GoalPriority

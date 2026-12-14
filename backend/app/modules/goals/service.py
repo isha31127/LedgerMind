@@ -1,5 +1,5 @@
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from uuid import UUID
 
 import psycopg
@@ -27,6 +27,46 @@ class GoalService:
     def __init__(self, repository: GoalRepository | None = None):
         self._repo = repository or GoalRepository()
 
+    def _build_goal_response(
+        self,
+        conn: Connection,
+        goal: dict,
+    ) -> GoalResponse:
+        """Build a goal response with calculated progress information."""
+
+        target_amount = Decimal(str(goal["target_amount"]))
+
+        total_contributed = self._repo.get_total_contributed(
+            conn,
+            goal["id"],
+        )
+
+        remaining_amount = max(
+            target_amount - total_contributed,
+            Decimal("0.00"),
+        )
+
+        completion_percentage = (
+            total_contributed / target_amount * Decimal("100")
+        ).quantize(
+            Decimal("0.01"),
+            rounding=ROUND_HALF_UP,
+        )
+
+        completion_percentage = min(
+            completion_percentage,
+            Decimal("100.00"),
+        )
+
+        response_data = {
+            **goal,
+            "total_contributed": total_contributed,
+            "remaining_amount": remaining_amount,
+            "completion_percentage": completion_percentage,
+        }
+
+        return GoalResponse.model_validate(response_data)
+
     # ---------------------------------------------------------
     # CREATE GOAL
     # ---------------------------------------------------------
@@ -52,7 +92,7 @@ class GoalService:
             row = self._repo.create(conn, user_id, payload)
             conn.commit()
 
-            return GoalResponse.model_validate(row)
+            return self._build_goal_response(conn, row)
 
         except AppError:
             conn.rollback()
@@ -86,7 +126,7 @@ class GoalService:
             if row is None:
                 raise ResourceNotFoundError("Financial goal not found.")
 
-            return GoalResponse.model_validate(row)
+            return self._build_goal_response(conn, row)
 
         except AppError:
             raise
@@ -115,8 +155,8 @@ class GoalService:
             )
 
             return [
-                GoalResponse.model_validate(row)
-                for row in rows
+            self._build_goal_response(conn, row)
+            for row in rows
             ]
 
         except psycopg.Error as exc:
@@ -192,8 +232,10 @@ class GoalService:
             if row is None:
                 raise ResourceNotFoundError("Financial goal not found.")
 
+            response = self._build_goal_response(conn, row)
+
             conn.commit()
-            return GoalResponse.model_validate(row)
+            return response
 
         except AppError:
             conn.rollback()
@@ -295,6 +337,23 @@ class GoalService:
             if status == "completed":
                 raise ConflictError(
                     "Contributions cannot be added to a completed goal."
+                )
+
+            # Calculate the remaining target amount.
+            remaining_amount = (
+                Decimal(str(goal["target_amount"]))
+                - Decimal(str(goal["current_amount"]))
+            )
+
+            if remaining_amount <= 0:
+                raise ConflictError(
+                    "This goal has already reached its target."
+                )
+
+            if payload.amount > remaining_amount:
+                raise BusinessValidationError(
+                    f"Contribution exceeds the remaining goal amount "
+                    f"of {remaining_amount:.2f}."
                 )
 
             # Both operations happen in the same transaction:
