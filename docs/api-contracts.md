@@ -241,6 +241,7 @@ Backed by table `accounts` (`docs/database-design.md` §2.3) and schemas in `bac
 - **Authentication:** Required (`Bearer <access_token>`).
 - **Path Parameters:** None.
 - **Query Parameters:**
+  - `transaction_type` (`CategoryTransactionType`, optional) — Filter by `debit`, `credit`, or `both`.
   - `page` (`integer`, optional, default `1`, `>= 1`)
   - `page_size` (`integer`, optional, default `20`, `1..100`)
 - **Request Body:** None.
@@ -401,6 +402,7 @@ Backed by table `transaction_categories` (`docs/database-design.md` §2.5) and s
 - **Authentication:** Required (`Bearer <access_token>`).
 - **Path Parameters:** None.
 - **Query Parameters:**
+  - `transaction_type` (`CategoryTransactionType`, optional) — Filter by `debit`, `credit`, or `both`.
   - `page` (`integer`, optional, default `1`, `>= 1`)
   - `page_size` (`integer`, optional, default `20`, `1..100`)
 - **Request Body:** None.
@@ -488,22 +490,23 @@ Backed by table `transaction_categories` (`docs/database-design.md` §2.5) and s
     "created_at": "2026-12-03T10:05:00Z"
   }
   ```
-- **Error Responses:** `401 Unauthorized`, `403 Forbidden` (target is a shared system category), `404 Not Found` (missing or belongs to another user), `409 Conflict` (duplicate name), `422 Unprocessable Entity`, `500 Internal Server Error`.
+- **Error Responses:** `401 Unauthorized`, `403 Forbidden` (target is a shared system category), `404 Not Found` (missing or belongs to another user), `409 Conflict` (duplicate name, or changing `transaction_type` of an in-use category to anything other than `both`), `422 Unprocessable Entity`, `500 Internal Server Error`.
 
 ---
 
 ### 7.5 Delete Category
 
 - **Method & URL:** `DELETE /api/v1/categories/{category_id}`
-- **Description:** Deletes a custom category owned by the authenticated user. System categories cannot be deleted by normal users.
+- **Description:** Deletes a custom category owned by the authenticated user. System categories cannot be deleted by normal users. If the category is referenced by existing transactions, recurring transactions, or budgets, pass `reassign_to` to atomically move those records to another accessible category of matching type (or `both`) before deleting.
 - **Authentication:** Required (`Bearer <access_token>`).
 - **Path Parameters:**
   - `category_id` (`UUID`, required) — Target category ID.
-- **Query Parameters:** None.
+- **Query Parameters:**
+  - `reassign_to` (`UUID`, optional) — Accessible replacement category ID (`debit`/`credit` must match or be `both`).
 - **Request Body:** None.
 - **Success Status:** `204 No Content`
 - **Response Body:** Empty.
-- **Error Responses:** `401 Unauthorized`, `403 Forbidden` (target is a shared system category), `404 Not Found` (missing or belongs to another user), `409 Conflict` (referenced by budgets, transactions, or recurring transactions without `ON DELETE SET NULL`), `422 Unprocessable Entity`, `500 Internal Server Error`.
+- **Error Responses:** `400 Bad Request` (`reassign_to` equals `category_id` or has an incompatible `transaction_type`), `401 Unauthorized`, `403 Forbidden` (target is a shared system category), `404 Not Found` (category or `reassign_to` missing/unowned), `409 Conflict` (referenced without `reassign_to`, or budget conflict on replacement category), `422 Unprocessable Entity`, `500 Internal Server Error`.
 
 ---
 
@@ -580,6 +583,7 @@ Backed by table `transactions` (`docs/database-design.md` §2.6) and schemas in 
 - **Authentication:** Required (`Bearer <access_token>`).
 - **Path Parameters:** None.
 - **Query Parameters:**
+  - `transaction_type` (`CategoryTransactionType`, optional) — Filter by `debit`, `credit`, or `both`.
   - `page` (`integer`, optional, default `1`, `>= 1`)
   - `page_size` (`integer`, optional, default `20`, `1..100`)
   - `account_id` (`UUID`, optional) — Filter by account
