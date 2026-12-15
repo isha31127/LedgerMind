@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Response, status
 from psycopg import Connection
 
+from app.core.authorization import PermissionCode, require_permissions
 from app.core.dependencies import get_current_user
 from app.db.connection import get_db_connection
 from app.modules.accounts.request_schema import AccountCreateRequest
@@ -24,6 +25,7 @@ def get_account_service() -> AccountService:
     "",
     status_code=status.HTTP_201_CREATED,
     response_model=AccountResponse,
+    dependencies=[Depends(require_permissions(PermissionCode.ACCOUNT_CREATE))],
     summary="Create an account",
     description="Create a new financial account owned by the authenticated user.",
 )
@@ -41,6 +43,7 @@ def create_account(
     "",
     status_code=status.HTTP_200_OK,
     response_model=PaginatedResponse[AccountResponse],
+    dependencies=[Depends(require_permissions(PermissionCode.ACCOUNT_READ))],
     summary="List accounts",
     description="Return a paginated list of accounts owned by the authenticated user.",
 )
@@ -60,6 +63,7 @@ def list_accounts(
     "/{account_id}",
     status_code=status.HTTP_200_OK,
     response_model=AccountResponse,
+    dependencies=[Depends(require_permissions(PermissionCode.ACCOUNT_READ))],
     summary="Get account by ID",
     description="Retrieve a specific account owned by the authenticated user.",
 )
@@ -77,6 +81,7 @@ def get_account(
     "/{account_id}",
     status_code=status.HTTP_200_OK,
     response_model=AccountResponse,
+    dependencies=[Depends(require_permissions(PermissionCode.ACCOUNT_UPDATE))],
     summary="Update account",
     description="Partially update permitted fields of an account owned by the user.",
 )
@@ -94,6 +99,7 @@ def update_account(
 @router.delete(
     "/{account_id}",
     status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_permissions(PermissionCode.ACCOUNT_DELETE))],
     summary="Delete account",
     description="Delete an account owned by the authenticated user.",
 )

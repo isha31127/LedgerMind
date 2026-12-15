@@ -6,6 +6,7 @@ from psycopg import Connection
 from app.core.db_helpers import map_psycopg_error
 from app.core.exceptions import AppError, ResourceNotFoundError
 from app.modules.accounts.repository import AccountRepository
+from app.modules.audit.service import AuditService
 from app.modules.categories.repository import CategoryRepository
 from app.modules.transactions.repository import TransactionRepository
 from app.modules.transactions.request_schema import (
@@ -24,10 +25,12 @@ class TransactionService:
         repository: TransactionRepository | None = None,
         account_repository: AccountRepository | None = None,
         category_repository: CategoryRepository | None = None,
+        audit_service: AuditService | None = None,
     ) -> None:
         self._repo = repository or TransactionRepository()
         self._account_repo = account_repository or AccountRepository()
         self._category_repo = category_repository or CategoryRepository()
+        self._audit = audit_service or AuditService()
 
     def _validate_references(
         self,
@@ -74,6 +77,17 @@ class TransactionService:
                 category_id=create_data.category_id,
             )
             row = self._repo.create(conn, create_data)
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="TRANSACTION_CREATED",
+                resource_type="TRANSACTION",
+                resource_id=row["id"],
+                metadata={
+                    "transaction_type": row["transaction_type"],
+                    "source": row["source"],
+                },
+            )
             conn.commit()
         except AppError:
             conn.rollback()
@@ -153,6 +167,14 @@ class TransactionService:
             row = self._repo.update(conn, transaction_id, user_id, updates)
             if row is None:
                 raise ResourceNotFoundError("Transaction not found.")
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="TRANSACTION_UPDATED",
+                resource_type="TRANSACTION",
+                resource_id=transaction_id,
+                metadata={"updated_fields": sorted(updates.keys())},
+            )
             conn.commit()
         except AppError:
             conn.rollback()
@@ -173,6 +195,13 @@ class TransactionService:
             deleted = self._repo.delete(conn, transaction_id, user_id)
             if not deleted:
                 raise ResourceNotFoundError("Transaction not found.")
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="TRANSACTION_DELETED",
+                resource_type="TRANSACTION",
+                resource_id=transaction_id,
+            )
             conn.commit()
         except AppError:
             conn.rollback()

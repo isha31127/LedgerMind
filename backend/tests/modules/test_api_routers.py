@@ -17,9 +17,21 @@ os.environ.setdefault(
     "test-jwt-secret-key-at-least-32-bytes-long",
 )
 
+from typing import Annotated
+
+from fastapi import Depends
+
+from app.core.authorization import (
+    AuthorizationContext,
+    ROLE_PERMISSIONS,
+    RoleName,
+    get_authorization_context,
+)
+from app.core.dependencies import get_current_user
 from app.core.security import create_access_token
 from app.db.connection import get_db_connection
 from app.main import app
+from app.modules.auth.schema import UserResponse
 from tests.modules.conftest import FakeConnection
 
 
@@ -76,7 +88,19 @@ def _client_with_conn(conn: FakeConnection) -> TestClient:
     def _override_db():
         yield conn
 
+    def _override_authz(
+        current_user: Annotated[UserResponse, Depends(get_current_user)],
+    ) -> AuthorizationContext:
+        return AuthorizationContext(
+            user=current_user,
+            roles=frozenset({RoleName.USER.value}),
+            permissions=frozenset(
+                perm.value for perm in ROLE_PERMISSIONS[RoleName.USER]
+            ),
+        )
+
     app.dependency_overrides[get_db_connection] = _override_db
+    app.dependency_overrides[get_authorization_context] = _override_authz
     return TestClient(app)
 
 
@@ -148,6 +172,7 @@ def test_accounts_http_crud_and_error_cases() -> None:
             # 1. POST /accounts
             user,
             acc,
+            None,
             # 2. GET /accounts
             user,
             {"total": 1},
@@ -162,9 +187,11 @@ def test_accounts_http_crud_and_error_cases() -> None:
             user,
             acc,
             acc_updated,
+            None,
             # 6. DELETE /accounts/{id} -> 204
             user,
             1,
+            None,
             # 7. DELETE /accounts/{id} FK conflict -> 409
             user,
             psycopg.errors.ForeignKeyViolation("fk_tx_acc"),
@@ -247,6 +274,7 @@ def test_categories_http_crud_system_protection_and_conflicts() -> None:
             user,
             None,
             custom_cat,
+            None,
             # 2. POST duplicate -> 409
             user,
             {"id": custom_cat["id"]},
@@ -265,6 +293,7 @@ def test_categories_http_crud_system_protection_and_conflicts() -> None:
             custom_cat,
             None,
             custom_updated,
+            None,
             # 7. DELETE /categories/{sys_id} -> 403
             user,
             sys_cat,
@@ -276,6 +305,7 @@ def test_categories_http_crud_system_protection_and_conflicts() -> None:
             user,
             custom_cat,
             1,
+            None,
         ]
     )
 
@@ -353,6 +383,7 @@ def test_transactions_http_crud_filtering_and_error_cases() -> None:
             acc,
             cat,
             tx,
+            None,
             # 2. POST /transactions invalid account -> 404
             user,
             None,
@@ -369,9 +400,11 @@ def test_transactions_http_crud_filtering_and_error_cases() -> None:
             user,
             tx,
             tx_cleared,
+            None,
             # 7. DELETE /transactions/{id} -> 204
             user,
             1,
+            None,
             # 8. DELETE /transactions/{id} DB error -> 500
             user,
             psycopg.OperationalError("secret host 10.0.0.12 down"),

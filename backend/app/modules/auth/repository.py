@@ -65,3 +65,22 @@ class AuthRepository:
             row = cur.fetchone()
         assert row is not None
         return dict(row)
+
+    def assign_role(
+        self,
+        conn: Connection,
+        user_id: UUID,
+        role_name: str = "USER",
+    ) -> None:
+        """Assign an RBAC role to a newly registered user idempotently (no commit)."""
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO user_roles (user_id, role_id)
+                SELECT %s, r.id
+                FROM roles AS r
+                WHERE UPPER(r.name) = UPPER(%s)
+                ON CONFLICT (user_id, role_id) DO NOTHING
+                """,
+                (user_id, role_name),
+            )

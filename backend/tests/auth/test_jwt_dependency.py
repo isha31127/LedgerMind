@@ -274,7 +274,7 @@ def test_login_issued_token_works_with_get_current_user_dependency() -> None:
         "email": "suhani@example.com",
         "created_at": now,
     }
-    conn = FakeAuthConnection(side_effects=[login_row, lookup_row])
+    conn = FakeAuthConnection(side_effects=[login_row, None, lookup_row])
     test_app = FastAPI()
     test_app.include_router(auth_router, prefix="/api/v1")
 

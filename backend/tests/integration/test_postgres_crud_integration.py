@@ -104,6 +104,8 @@ def test_postgres_account_category_transaction_lifecycle() -> None:
                 "DELETE FROM transaction_categories WHERE user_id = %s", (user_id,)
             )
             conn.execute("DELETE FROM accounts WHERE user_id = %s", (user_id,))
+            conn.execute("DELETE FROM audit_logs WHERE actor_user_id = %s", (user_id,))
+            conn.execute("DELETE FROM authentication_events WHERE user_id = %s", (user_id,))
             conn.execute("DELETE FROM users WHERE id = %s", (user_id,))
             conn.commit()
 
@@ -174,5 +176,7 @@ def test_postgres_statement_upload_metadata_and_status_lifecycle() -> None:
             conn.rollback()
             conn.execute("DELETE FROM statement_uploads WHERE user_id = %s", (user_id,))
             conn.execute("DELETE FROM accounts WHERE user_id = %s", (user_id,))
+            conn.execute("DELETE FROM audit_logs WHERE actor_user_id = %s", (user_id,))
+            conn.execute("DELETE FROM authentication_events WHERE user_id = %s", (user_id,))
             conn.execute("DELETE FROM users WHERE id = %s", (user_id,))
             conn.commit()
