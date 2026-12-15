@@ -101,7 +101,6 @@ def list_users(
     status_code=status.HTTP_200_OK,
     response_model=RoleAssignmentResponse,
     dependencies=[
-        Depends(require_roles(RoleName.ADMIN)),
         Depends(require_permissions(PermissionCode.ROLE_MANAGE)),
     ],
     summary="Assign RBAC role to user",
@@ -110,11 +109,17 @@ def list_users(
 def assign_user_role(
     user_id: UUID,
     payload: RoleAssignmentRequest,
+    authz: Annotated[AuthorizationContext, Depends(require_roles(RoleName.ADMIN))],
     conn: Annotated[Connection, Depends(get_db_connection)],
     service: Annotated[UserAdminService, Depends(get_user_admin_service)],
 ) -> RoleAssignmentResponse:
     """Assign an RBAC role to a target user."""
-    return service.assign_user_role(conn, user_id, payload.role)
+    return service.assign_user_role(
+        conn,
+        user_id,
+        payload.role,
+        actor_user_id=authz.user.id,
+    )
 
 
 @admin_router.delete(
@@ -122,7 +127,6 @@ def assign_user_role(
     status_code=status.HTTP_200_OK,
     response_model=RoleAssignmentResponse,
     dependencies=[
-        Depends(require_roles(RoleName.ADMIN)),
         Depends(require_permissions(PermissionCode.ROLE_MANAGE)),
     ],
     summary="Revoke RBAC role from user",
@@ -131,8 +135,14 @@ def assign_user_role(
 def revoke_user_role(
     user_id: UUID,
     role_name: RoleName,
+    authz: Annotated[AuthorizationContext, Depends(require_roles(RoleName.ADMIN))],
     conn: Annotated[Connection, Depends(get_db_connection)],
     service: Annotated[UserAdminService, Depends(get_user_admin_service)],
 ) -> RoleAssignmentResponse:
     """Revoke an RBAC role from a target user."""
-    return service.revoke_user_role(conn, user_id, role_name)
+    return service.revoke_user_role(
+        conn,
+        user_id,
+        role_name,
+        actor_user_id=authz.user.id,
+    )

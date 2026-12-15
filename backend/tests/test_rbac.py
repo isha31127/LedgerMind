@@ -217,6 +217,7 @@ def test_admin_can_access_admin_endpoints_without_implicit_financial_access() ->
             {"id": target_user["id"]},
             role_row,
             None,
+            None,
             [{"name": "USER"}, {"name": "ADMIN"}],
             # 4. ADMIN-only identity lacks account:read on private accounts -> 403
             admin,

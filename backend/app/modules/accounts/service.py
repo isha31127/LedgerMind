@@ -8,14 +8,20 @@ from app.core.exceptions import AppError, ResourceNotFoundError
 from app.modules.accounts.repository import AccountRepository
 from app.modules.accounts.request_schema import AccountCreateRequest
 from app.modules.accounts.schema import AccountResponse, AccountUpdate
+from app.modules.audit.service import AuditService
 from app.schemas.pagination import PaginatedResponse, PaginationParams
 
 
 class AccountService:
     """Business logic and transaction boundaries for account operations."""
 
-    def __init__(self, repository: AccountRepository | None = None) -> None:
+    def __init__(
+        self,
+        repository: AccountRepository | None = None,
+        audit_service: AuditService | None = None,
+    ) -> None:
         self._repo = repository or AccountRepository()
+        self._audit = audit_service or AuditService()
 
     def create_account(
         self,
@@ -27,6 +33,14 @@ class AccountService:
         create_data = payload.to_create_schema(user_id)
         try:
             row = self._repo.create(conn, create_data)
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="ACCOUNT_CREATED",
+                resource_type="ACCOUNT",
+                resource_id=row["id"],
+                metadata={"account_type": row["account_type"], "currency": row["currency"]},
+            )
             conn.commit()
         except AppError:
             conn.rollback()
@@ -93,6 +107,14 @@ class AccountService:
             row = self._repo.update(conn, account_id, user_id, updates)
             if row is None:
                 raise ResourceNotFoundError("Account not found.")
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="ACCOUNT_UPDATED",
+                resource_type="ACCOUNT",
+                resource_id=account_id,
+                metadata={"updated_fields": sorted(updates.keys())},
+            )
             conn.commit()
         except AppError:
             conn.rollback()
@@ -113,6 +135,13 @@ class AccountService:
             deleted = self._repo.delete(conn, account_id, user_id)
             if not deleted:
                 raise ResourceNotFoundError("Account not found.")
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="ACCOUNT_DELETED",
+                resource_type="ACCOUNT",
+                resource_id=account_id,
+            )
             conn.commit()
         except AppError:
             conn.rollback()

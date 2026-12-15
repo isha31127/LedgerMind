@@ -13,6 +13,7 @@ from app.core.exceptions import (
     ConflictError,
     ResourceNotFoundError,
 )
+from app.modules.audit.service import AuditService
 from app.modules.budgets.repository import BudgetRepository
 from app.modules.budgets.schema import (
     BudgetCreate,
@@ -29,8 +30,10 @@ class BudgetService:
     def __init__(
         self,
         repository: BudgetRepository | None = None,
+        audit_service: AuditService | None = None,
     ) -> None:
         self._repo = repository or BudgetRepository()
+        self._audit = audit_service or AuditService()
 
     @staticmethod
     def _validate_date_range(
@@ -87,6 +90,14 @@ class BudgetService:
                 )
 
             row = self._repo.create(conn, user_id, payload)
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="BUDGET_CREATED",
+                resource_type="BUDGET",
+                resource_id=row["id"],
+                metadata={"period": row["period"]},
+            )
             conn.commit()
 
         except AppError:
@@ -227,6 +238,14 @@ class BudgetService:
             if row is None:
                 raise ResourceNotFoundError("Budget not found.")
 
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="BUDGET_UPDATED",
+                resource_type="BUDGET",
+                resource_id=budget_id,
+                metadata={"updated_fields": sorted(updates.keys())},
+            )
             conn.commit()
 
         except AppError:
@@ -259,6 +278,13 @@ class BudgetService:
             if not deleted:
                 raise ResourceNotFoundError("Budget not found.")
 
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="BUDGET_DELETED",
+                resource_type="BUDGET",
+                resource_id=budget_id,
+            )
             conn.commit()
 
         except AppError:

@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from app.modules.accounts.router import router as accounts_router
 from app.modules.advisor.router import router as advisor_router
+from app.modules.audit.router import router as audit_router
 from app.modules.auth.router import router as auth_router
 from app.modules.budgets.router import router as budgets_router
 from app.modules.categories.router import router as categories_router
@@ -14,6 +15,7 @@ from app.modules.users.router import admin_router, users_router
 # Central router for all API v1 modules.
 api_router = APIRouter()
 api_router.include_router(auth_router)
+api_router.include_router(audit_router)
 api_router.include_router(users_router)
 api_router.include_router(admin_router)
 api_router.include_router(accounts_router)

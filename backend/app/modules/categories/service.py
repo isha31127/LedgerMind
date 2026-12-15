@@ -12,6 +12,7 @@ from app.core.exceptions import (
     ForbiddenOperationError,
     ResourceNotFoundError,
 )
+from app.modules.audit.service import AuditService
 from app.modules.categories.repository import CategoryRepository
 from app.modules.categories.request_schema import CategoryCreateRequest
 from app.modules.categories.schema import CategoryResponse, CategoryUpdate
@@ -22,8 +23,13 @@ from app.schemas.pagination import PaginatedResponse, PaginationParams
 class CategoryService:
     """Business logic and ownership enforcement for transaction categories."""
 
-    def __init__(self, repository: CategoryRepository | None = None) -> None:
+    def __init__(
+        self,
+        repository: CategoryRepository | None = None,
+        audit_service: AuditService | None = None,
+    ) -> None:
         self._repo = repository or CategoryRepository()
+        self._audit = audit_service or AuditService()
 
     def _require_owned_custom_category(
         self,
@@ -56,6 +62,14 @@ class CategoryService:
             ):
                 raise ConflictError("A category with this name already exists.")
             row = self._repo.create(conn, create_data)
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="CATEGORY_CREATED",
+                resource_type="CATEGORY",
+                resource_id=row["id"],
+                metadata={"transaction_type": row["transaction_type"]},
+            )
             conn.commit()
         except AppError:
             conn.rollback()
@@ -145,6 +159,14 @@ class CategoryService:
             row = self._repo.update(conn, category_id, user_id, updates)
             if row is None:
                 raise ResourceNotFoundError("Category not found.")
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="CATEGORY_UPDATED",
+                resource_type="CATEGORY",
+                resource_id=category_id,
+                metadata={"updated_fields": sorted(updates.keys())},
+            )
             conn.commit()
         except AppError:
             conn.rollback()
@@ -207,6 +229,14 @@ class CategoryService:
             deleted = self._repo.delete(conn, category_id, user_id)
             if not deleted:
                 raise ResourceNotFoundError("Category not found.")
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="CATEGORY_DELETED",
+                resource_type="CATEGORY",
+                resource_id=category_id,
+                metadata={"reassigned": reassign_to is not None},
+            )
             conn.commit()
         except AppError:
             conn.rollback()

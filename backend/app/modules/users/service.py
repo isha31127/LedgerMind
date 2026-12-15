@@ -6,6 +6,8 @@ from psycopg import Connection
 from app.core.authorization import AuthorizationRepository, RoleName
 from app.core.db_helpers import map_psycopg_error
 from app.core.exceptions import AppError, ResourceNotFoundError
+from app.modules.audit.schema import AuditActorType
+from app.modules.audit.service import AuditService
 from app.modules.users.schema import (
     AdminUserSummaryResponse,
     RoleAssignmentResponse,
@@ -17,8 +19,13 @@ from app.schemas.pagination import PaginatedResponse, PaginationParams
 class UserAdminService:
     """Service layer for RBAC role inspection and administrative role management."""
 
-    def __init__(self, authz_repo: AuthorizationRepository | None = None) -> None:
+    def __init__(
+        self,
+        authz_repo: AuthorizationRepository | None = None,
+        audit_service: AuditService | None = None,
+    ) -> None:
         self._authz_repo = authz_repo or AuthorizationRepository()
+        self._audit = audit_service or AuditService()
 
     def list_roles(self, conn: Connection) -> list[RoleResponse]:
         """Return all configured RBAC roles."""
@@ -55,6 +62,8 @@ class UserAdminService:
         conn: Connection,
         user_id: UUID,
         role_name: RoleName,
+        *,
+        actor_user_id: UUID | None = None,
     ) -> RoleAssignmentResponse:
         """Assign an RBAC role to an existing user inside a DB transaction."""
         try:
@@ -64,6 +73,15 @@ class UserAdminService:
             if role is None:
                 raise ResourceNotFoundError("Role not found.")
             self._authz_repo.assign_role(conn, user_id, role_name)
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=actor_user_id,
+                actor_type=AuditActorType.ADMIN,
+                action="ROLE_ASSIGNED",
+                resource_type="USER_ROLE",
+                resource_id=user_id,
+                metadata={"role": role_name.value},
+            )
             conn.commit()
             roles = sorted(self._authz_repo.get_user_roles(conn, user_id))
         except AppError:
@@ -84,6 +102,8 @@ class UserAdminService:
         conn: Connection,
         user_id: UUID,
         role_name: RoleName,
+        *,
+        actor_user_id: UUID | None = None,
     ) -> RoleAssignmentResponse:
         """Revoke an RBAC role from an existing user inside a DB transaction."""
         try:
@@ -92,6 +112,15 @@ class UserAdminService:
             removed = self._authz_repo.revoke_role(conn, user_id, role_name)
             if not removed:
                 raise ResourceNotFoundError("Role assignment not found.")
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=actor_user_id,
+                actor_type=AuditActorType.ADMIN,
+                action="ROLE_REVOKED",
+                resource_type="USER_ROLE",
+                resource_id=user_id,
+                metadata={"role": role_name.value},
+            )
             conn.commit()
             roles = sorted(self._authz_repo.get_user_roles(conn, user_id))
         except AppError:
