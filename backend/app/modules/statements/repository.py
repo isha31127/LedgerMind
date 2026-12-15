@@ -149,23 +149,3 @@ class StatementRepository:
             params = (upload_status, statement_upload_id, user_id)
 
         return fetch_one_dict(conn, query, params)
-    
-    
-    def get_processing_record_by_id_and_user(
-        self,
-        conn: Connection,
-        statement_upload_id: UUID,
-        user_id: UUID,
-    ) -> dict[str, Any] | None:
-        """Fetch an owned statement record, including its internal file path."""
-        query = f"""
-            SELECT {STATEMENT_UPLOAD_COLUMNS}
-            FROM statement_uploads
-            WHERE id = %s AND user_id = %s
-        """
-        return fetch_one_dict(
-            conn,
-            query,
-            (statement_upload_id, user_id),
-        )
-

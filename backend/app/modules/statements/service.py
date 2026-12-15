@@ -31,14 +31,6 @@ from app.modules.statements.schema import (
     StatementUploadResponse,
     StatementUploadStatusUpdate,
 )
-from app.modules.statements.parser.dispatcher import (
-    extract_statement_rows,
-    normalize_statement_rows,
-)
-from app.modules.statements.parser.schemas import StatementParseResult
-from app.modules.statements.processing_log_repository import (
-    StatementProcessingLogRepository,
-)
 from app.schemas.enums import StatementFileType, StatementUploadStatus
 from app.schemas.pagination import PaginatedResponse, PaginationParams
 
@@ -269,21 +261,6 @@ class LocalStatementStorage:
                 "Failed to clean up orphaned upload file after rollback: %s",
                 type(exc).__name__,
             )
-    
-    def read(self, relative_key: str) -> bytes:
-        """Read a stored statement file using a validated relative storage key."""
-        target_path = (self._base_dir / relative_key).resolve()
-
-        if not target_path.is_relative_to(self._base_dir):
-            raise StorageOperationError("Invalid internal storage path.")
-
-        try:
-            return target_path.read_bytes()
-        except OSError:
-            raise StorageOperationError(
-                "Unable to read the stored statement file."
-            ) from None
-
 
 
 _ALLOWED_STATUS_TRANSITIONS: dict[
@@ -346,7 +323,7 @@ class StatementService:
         self._repo = repository or StatementRepository()
         self._account_repo = account_repository or AccountRepository()
         self._storage = storage or LocalStatementStorage()
-        self._processing_log_repo = StatementProcessingLogRepository()
+        self._audit = audit_service or AuditService()
         self._max_file_size_bytes = (
             max_file_size_bytes
             if max_file_size_bytes is not None
@@ -550,161 +527,3 @@ class StatementService:
             user_id,
         )
         return StatementUploadMetadataResponse.model_validate(updated)
-    
-    def process_statement(
-        self,
-        conn: Connection,
-        user_id: UUID,
-        statement_upload_id: UUID,
-    ) -> StatementParseResult:
-        """Extract and normalize transactions from an owned statement."""
-
-        # 1. Retrieve the user's statement.
-        try:
-            statement = self._repo.get_processing_record_by_id_and_user(
-                conn, statement_upload_id, user_id
-            )
-        except psycopg.Error as exc:
-            conn.rollback()
-            raise map_psycopg_error(exc) from None
-
-        if statement is None:
-            raise ResourceNotFoundError("Statement upload not found.")
-
-        if statement["upload_status"] != StatementUploadStatus.VALIDATED:
-            raise BusinessValidationError(
-                "Only validated statements can be processed."
-            )
-
-        # 2. Mark the statement as processing.
-        try:
-            updated = self._repo.update_status(
-                conn,
-                statement_upload_id,
-                user_id,
-                StatementUploadStatus.PROCESSING,
-            )
-
-            if updated is None:
-                raise ResourceNotFoundError("Statement upload not found.")
-
-            conn.commit()
-
-        except AppError:
-            conn.rollback()
-            raise
-        except psycopg.Error as exc:
-            conn.rollback()
-            raise map_psycopg_error(exc) from None
-
-        active_log_id = None
-
-        try:
-            # 3. Read the original stored file.
-            content = self._storage.read(statement["file_path"])
-            file_type = StatementFileType(statement["file_type"])
-
-            # 4. Extraction stage.
-            active_log_id = self._processing_log_repo.create_stage_log(
-                conn, statement_upload_id, "extraction"
-            )
-            conn.commit()
-
-            raw_rows = extract_statement_rows(content, file_type)
-
-            self._processing_log_repo.complete_stage_log(
-                conn,
-                active_log_id,
-                status="completed",
-                total_records=len(raw_rows),
-                successful_records=len(raw_rows),
-                failed_records=0,
-            )
-            conn.commit()
-            active_log_id = None
-
-            # 5. Normalization stage.
-            active_log_id = self._processing_log_repo.create_stage_log(
-                conn, statement_upload_id, "normalization"
-            )
-            conn.commit()
-
-            result = normalize_statement_rows(raw_rows, file_type)
-
-            self._processing_log_repo.complete_stage_log(
-                conn,
-                active_log_id,
-                status="completed",
-                total_records=result.total_rows,
-                successful_records=result.successful_rows,
-                failed_records=result.failed_rows,
-            )
-            conn.commit()
-            active_log_id = None
-
-            logger.info(
-                "Statement %s processed: total=%d successful=%d failed=%d",
-                statement_upload_id,
-                result.total_rows,
-                result.successful_rows,
-                result.failed_rows,
-            )
-
-            return result
-
-        except Exception as exc:
-            conn.rollback()
-
-            # 6. Try to mark the active processing stage as failed.
-            if active_log_id is not None:
-                try:
-                    self._processing_log_repo.complete_stage_log(
-                        conn,
-                        active_log_id,
-                        status="failed",
-                        total_records=0,
-                        successful_records=0,
-                        failed_records=0,
-                        error_message="Statement processing stage failed.",
-                    )
-                    conn.commit()
-
-                except Exception:
-                    conn.rollback()
-                    logger.exception(
-                        "Failed to update processing log for statement %s",
-                        statement_upload_id,
-                    )
-
-            # 7. Independently mark the statement upload as failed.
-            try:
-                self._repo.update_status(
-                    conn,
-                    statement_upload_id,
-                    user_id,
-                    StatementUploadStatus.FAILED,
-                )
-                conn.commit()
-
-            except Exception:
-                conn.rollback()
-                logger.exception(
-                    "Failed to persist failure status for statement %s",
-                    statement_upload_id,
-                )
-
-            # 8. Preserve known application and database errors.
-            if isinstance(exc, AppError):
-                raise
-
-            if isinstance(exc, psycopg.Error):
-                raise map_psycopg_error(exc) from None
-
-            logger.exception(
-                "Statement processing failed for upload %s",
-                statement_upload_id,
-            )
-
-            raise BusinessValidationError(
-                "Statement processing failed. Please verify the uploaded file."
-            ) from None

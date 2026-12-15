@@ -13,7 +13,6 @@ from app.modules.statements.schema import (
     StatementUploadResponse,
     StatementUploadStatusUpdate,
 )
-from app.modules.statements.parser.schemas import StatementParseResult
 from app.modules.statements.service import StatementService
 from app.schemas.enums import StatementUploadStatus
 from app.schemas.pagination import PaginatedResponse, PaginationParams
@@ -105,20 +104,3 @@ def update_statement_upload_status(
 ) -> StatementUploadMetadataResponse:
     """Transition upload_status for a statement upload owned by the user."""
     return service.update_upload_status(conn, current_user.id, statement_upload_id, payload)
-
-@router.post("/{statement_upload_id}/process",
-    status_code=status.HTTP_200_OK,
-    summary="Process an uploaded bank statement",
-)
-def process_statement(
-    statement_upload_id: UUID,
-    current_user: Annotated[UserResponse, Depends(get_current_user)],
-    conn: Annotated[Connection, Depends(get_db_connection)],
-    service: Annotated[StatementService, Depends(get_statement_service)],
-) -> StatementParseResult:
-    """Extract and normalize transactions from an owned statement."""
-    return service.process_statement(
-        conn,
-        current_user.id,
-        statement_upload_id,
-    )
