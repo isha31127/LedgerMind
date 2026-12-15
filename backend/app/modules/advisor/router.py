@@ -19,8 +19,10 @@ from app.modules.advisor.schema import (
     AdvisorMessageResponse,
     AdvisorSessionCreate,
     AdvisorSessionResponse,
+    AdvisorSessionStatusUpdate,
 )
 from app.modules.advisor.service import chat_with_advisor
+from app.modules.auth.schema import UserResponse
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +41,7 @@ router = APIRouter(
 def create_advisor_session(
     payload: AdvisorSessionCreate,
     pool: Annotated[ConnectionPool, Depends(get_db_pool)],
-    user_id: Annotated[UUID, Depends(get_current_user)],
+    current_user: Annotated[UserResponse, Depends(get_current_user)],
 ) -> AdvisorSessionResponse:
     """Create a new financial advisor conversation session."""
 
@@ -47,7 +49,7 @@ def create_advisor_session(
         with pool.connection() as conn:
             session = repository.create_session(
                 conn=conn,
-                user_id=user_id,
+                user_id=current_user.id,
                 session_title=payload.session_title,
             )
 
@@ -68,7 +70,7 @@ def create_advisor_session(
 )
 def get_advisor_sessions(
     pool: Annotated[ConnectionPool, Depends(get_db_pool)],
-    user_id: Annotated[UUID, Depends(get_current_user)],
+    current_user: Annotated[UserResponse, Depends(get_current_user)],
 ) -> list[AdvisorSessionResponse]:
     """Retrieve all advisor sessions belonging to the user."""
 
@@ -76,7 +78,7 @@ def get_advisor_sessions(
         with pool.connection() as conn:
             sessions = repository.get_user_sessions(
                 conn=conn,
-                user_id=user_id,
+                user_id=current_user.id,
             )
 
         return [
@@ -93,6 +95,92 @@ def get_advisor_sessions(
 
 
 @router.get(
+    "/sessions/{session_id}",
+    response_model=AdvisorSessionResponse,
+    summary="Get advisor session details",
+)
+def get_advisor_session(
+    session_id: UUID,
+    pool: Annotated[ConnectionPool, Depends(get_db_pool)],
+    current_user: Annotated[UserResponse, Depends(get_current_user)],
+) -> AdvisorSessionResponse:
+    """Retrieve one advisor session owned by the current user."""
+
+    try:
+        with pool.connection() as conn:
+            session = repository.get_session(
+                conn=conn,
+                session_id=session_id,
+                user_id=current_user.id,
+            )
+
+        if session is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Advisor session not found.",
+            )
+
+        return AdvisorSessionResponse(**session)
+
+    except HTTPException:
+        raise
+
+    except Exception:
+        logger.exception("Failed to retrieve advisor session.")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to retrieve advisor session.",
+        ) from None
+
+
+@router.patch(
+    "/sessions/{session_id}/status",
+    response_model=AdvisorSessionResponse,
+    summary="Update advisor session status",
+)
+def update_advisor_session_status(
+    session_id: UUID,
+    payload: AdvisorSessionStatusUpdate,
+    pool: Annotated[ConnectionPool, Depends(get_db_pool)],
+    current_user: Annotated[UserResponse, Depends(get_current_user)],
+) -> AdvisorSessionResponse:
+    """Update the status of a session owned by the current user."""
+
+    try:
+        with pool.connection() as conn:
+            session = repository.update_session_status(
+                conn=conn,
+                session_id=session_id,
+                user_id=current_user.id,
+                status=payload.status,
+            )
+
+        if session is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Advisor session not found.",
+            )
+
+        return AdvisorSessionResponse(**session)
+
+    except HTTPException:
+        raise
+
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from None
+
+    except Exception:
+        logger.exception("Failed to update advisor session status.")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to update advisor session status.",
+        ) from None
+
+
+@router.get(
     "/sessions/{session_id}/messages",
     response_model=list[AdvisorMessageResponse],
     summary="Get advisor conversation messages",
@@ -100,7 +188,7 @@ def get_advisor_sessions(
 def get_advisor_messages(
     session_id: UUID,
     pool: Annotated[ConnectionPool, Depends(get_db_pool)],
-    user_id: Annotated[UUID, Depends(get_current_user)],
+    current_user: Annotated[UserResponse, Depends(get_current_user)],
 ) -> list[AdvisorMessageResponse]:
     """Retrieve messages from a session owned by the user."""
 
@@ -109,7 +197,7 @@ def get_advisor_messages(
             session = repository.get_session(
                 conn=conn,
                 session_id=session_id,
-                user_id=user_id,
+                user_id=current_user.id,
             )
 
             if session is None:
@@ -121,7 +209,7 @@ def get_advisor_messages(
             messages = repository.get_conversation_history(
                 conn=conn,
                 session_id=session_id,
-                user_id=user_id,
+                user_id=current_user.id,
                 limit=100,
             )
 
@@ -149,40 +237,14 @@ def get_advisor_messages(
 def advisor_chat(
     payload: AdvisorChatRequest,
     pool: Annotated[ConnectionPool, Depends(get_db_pool)],
-    user_id: Annotated[UUID, Depends(get_current_user)],
+    current_user: Annotated[UserResponse, Depends(get_current_user)],
 ) -> AdvisorChatResponse:
     """Send a question to the AI financial advisor."""
-
-    # Verify ownership before executing the workflow.
-    if payload.session_id is not None:
-        try:
-            with pool.connection() as conn:
-                session = repository.get_session(
-                    conn=conn,
-                    session_id=payload.session_id,
-                    user_id=user_id,
-                )
-
-            if session is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Advisor session not found.",
-                )
-
-        except HTTPException:
-            raise
-
-        except Exception:
-            logger.exception("Failed to verify advisor session.")
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Unable to verify advisor session.",
-            ) from None
 
     try:
         result = chat_with_advisor(
             pool=pool,
-            user_id=user_id,
+            user_id=current_user.id,
             question=payload.question,
             session_id=payload.session_id,
         )

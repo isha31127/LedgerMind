@@ -41,6 +41,12 @@ def chat_with_advisor(
         if session is None:
             raise ValueError("Advisor session not found.")
 
+        # Only active sessions can receive new messages.
+        if session["status"] != "active":
+            raise ValueError(
+                "Cannot send messages to an archived or closed session."
+            )
+
         session_id = session["id"]
 
         # 2. Save the user's question.
@@ -92,7 +98,7 @@ def chat_with_advisor(
             callbacks=[callback_handler],
         )
 
-        # 6. Save the assistant's response.
+        # 6. Save the assistant response with its execution reference.
         with pool.connection() as conn:
             saved_response = repository.create_message(
                 conn=conn,
@@ -101,6 +107,7 @@ def chat_with_advisor(
                 role="assistant",
                 content=answer,
                 agent_name="financial_advisor",
+                execution_id=execution_id,
             )
 
             if saved_response is None:
