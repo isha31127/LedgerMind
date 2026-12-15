@@ -5,6 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Response, status
 from psycopg import Connection
 
+from app.core.authorization import PermissionCode, require_permissions
 from app.core.dependencies import get_current_user
 from app.db.connection import get_db_connection
 from app.modules.auth.schema import UserResponse
@@ -29,6 +30,7 @@ def get_transaction_service() -> TransactionService:
     "",
     status_code=status.HTTP_201_CREATED,
     response_model=TransactionResponse,
+    dependencies=[Depends(require_permissions(PermissionCode.TRANSACTION_CREATE))],
     summary="Create a transaction",
     description="Record a new transaction for an account owned by the user.",
 )
@@ -46,6 +48,7 @@ def create_transaction(
     "",
     status_code=status.HTTP_200_OK,
     response_model=PaginatedResponse[TransactionResponse],
+    dependencies=[Depends(require_permissions(PermissionCode.TRANSACTION_READ))],
     summary="List transactions",
     description=(
         "Return a paginated and optionally filtered list of transactions "
@@ -80,6 +83,7 @@ def list_transactions(
     "/{transaction_id}",
     status_code=status.HTTP_200_OK,
     response_model=TransactionResponse,
+    dependencies=[Depends(require_permissions(PermissionCode.TRANSACTION_READ))],
     summary="Get transaction by ID",
     description="Retrieve a specific transaction belonging to the authenticated user.",
 )
@@ -97,6 +101,7 @@ def get_transaction(
     "/{transaction_id}",
     status_code=status.HTTP_200_OK,
     response_model=TransactionResponse,
+    dependencies=[Depends(require_permissions(PermissionCode.TRANSACTION_UPDATE))],
     summary="Update transaction",
     description="Partially update a transaction belonging to the authenticated user.",
 )
@@ -116,6 +121,7 @@ def update_transaction(
 @router.delete(
     "/{transaction_id}",
     status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_permissions(PermissionCode.TRANSACTION_DELETE))],
     summary="Delete transaction",
     description="Delete a transaction belonging to the authenticated user.",
 )
