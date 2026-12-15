@@ -9,9 +9,17 @@ from datetime import datetime, timezone
 from contextvars import ContextVar
 
 
-# Current request ID, shared across application components.
+# Current request and trace context, shared across application components.
 request_id_var: ContextVar[str] = ContextVar(
     "request_id",
+    default="-"
+)
+trace_id_var: ContextVar[str] = ContextVar(
+    "trace_id",
+    default="-"
+)
+span_id_var: ContextVar[str] = ContextVar(
+    "span_id",
     default="-"
 )
 
@@ -78,10 +86,12 @@ def sanitize(value):
 
 
 class RequestContextFilter(logging.Filter):
-    """Attach request context to every log record."""
+    """Attach request and trace context to every log record."""
 
     def filter(self, record):
         record.request_id = request_id_var.get()
+        record.trace_id = trace_id_var.get()
+        record.span_id = span_id_var.get()
         record.component = getattr(
             record,
             "component",
@@ -114,6 +124,14 @@ class JSONFormatter(logging.Formatter):
                 "application"
             ),
         }
+
+        trace_id = getattr(record, "trace_id", "-")
+        if trace_id and trace_id != "-":
+            log_data["trace_id"] = trace_id
+
+        span_id = getattr(record, "span_id", "-")
+        if span_id and span_id != "-":
+            log_data["span_id"] = span_id
 
         if record.exc_info:
             exc_type, exc_value, exc_tb = record.exc_info

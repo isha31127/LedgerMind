@@ -1,8 +1,12 @@
+import time
 from typing import Any
 from uuid import UUID
+from app.core.observability import get_span_id, get_trace_id
 from app.modules.orchestration.repository import (
     OrchestrationRepository,
 )
+from app.observability.metrics import record_agent_execution
+from app.observability.tracing import start_span
 from app.modules.orchestration.context import ExecutionContext
 from app.modules.orchestration.executor import AgentExecutor
 from app.modules.orchestration.registry import AgentRegistry
@@ -101,145 +105,174 @@ class AgentOrchestrator:
 
         execution_plan = agents or self.select_agents(message)
         self.validate_plan(execution_plan)
+        workflow_started = time.perf_counter()
 
-        # Create parent execution log.
-        parent_id = self.repository.create_execution(
-            user_id=user_id,
-            agent_name="orchestrator",
-            execution_type="ORCHESTRATION",
-            trace_id=trace_id,
-            metadata={
-                "message": message,
-                "planned_agents": [
-                    agent.value for agent in execution_plan
-                ],
+        with start_span(
+            "orchestration.execute_workflow",
+            component="orchestration",
+            attributes={
+                "planned_agents": [agent.value for agent in execution_plan],
             },
-        )
+        ):
+            active_trace_id = trace_id or get_trace_id()
+            active_span_id = get_span_id()
 
-        context = ExecutionContext(
-            user_id=user_id,
-            message=message,
-            input_data=input_data,
-        )
-
-        # Use the persisted parent ID as workflow ID.
-        context.execution_id = parent_id
-
-        results = []
-
-        try:
-            for agent_name in execution_plan:
-
-                if (
-                    agent_name == AgentName.FINANCIAL_ADVISOR
-                    and len(execution_plan) > 1
-                    and not context.agent_outputs
-                ):
-                    result = AgentResult(
-                        agent_name=agent_name,
-                        status="SKIPPED",
-                        error="No successful upstream agent outputs",
-                    )
-                    context.agent_results.append(result)
-                    results.append(result)
-                    continue
-
-                # Create child execution log.
-                child_id = self.repository.create_execution(
-                    user_id=user_id,
-                    agent_name=agent_name.value,
-                    execution_type="AGENT",
-                    parent_execution_id=parent_id,
-                    trace_id=trace_id,
-                    metadata={
-                        "message": message,
-                    },
-                )
-
-                result = await self.executor.execute(
-                    agent_name,
-                    context,
-                )
-
-                results.append(result)
-
-                self.repository.complete_execution(
-                    execution_id=child_id,
-                    status=result.status,
-                    metadata={
-                        "output": result.output,
-                    },
-                    error_code=(
-                        "AGENT_EXECUTION_ERROR"
-                        if result.status == "FAILED"
-                        else None
-                    ),
-                    error_message=result.error,
-                )
-
-            completed = sum(
-                r.status == "COMPLETED" for r in results
-            )
-            failed = sum(
-                r.status == "FAILED" for r in results
-            )
-
-            skipped = sum(
-                r.status == "SKIPPED" for r in results
-            )
-
-            if completed == len(results):
-                status = ExecutionStatus.COMPLETED
-
-            elif completed > 0:
-                status = ExecutionStatus.PARTIALLY_COMPLETED
-
-            else:
-                status = ExecutionStatus.FAILED
-
-            self.repository.complete_execution(
-                execution_id=parent_id,
-                status=status.value,
+            # Create parent execution log.
+            parent_id = self.repository.create_execution(
+                user_id=user_id,
+                agent_name="orchestrator",
+                execution_type="ORCHESTRATION",
+                trace_id=active_trace_id,
                 metadata={
-                    "executed_agents": [
-                        {
-                            "agent": r.agent_name.value,
-                            "status": r.status,
-                        }
-                        for r in results
+                    "message": message,
+                    "planned_agents": [
+                        agent.value for agent in execution_plan
                     ],
-                    "successful_count": completed,
-                    "failed_count": failed,
-                    "skipped_count": skipped,
                 },
-                error_code=(
+            )
+
+            context = ExecutionContext(
+                user_id=user_id,
+                message=message,
+                input_data=input_data,
+            )
+
+            # Use the persisted parent ID as workflow ID.
+            context.execution_id = parent_id
+            if active_trace_id:
+                context.metadata["trace_id"] = active_trace_id
+            if active_span_id:
+                context.metadata["span_id"] = active_span_id
+
+            results = []
+            workflow_status_label = "FAILED"
+            workflow_error_code: str | None = "ORCHESTRATION_ERROR"
+
+            try:
+                for agent_name in execution_plan:
+
+                    if (
+                        agent_name == AgentName.FINANCIAL_ADVISOR
+                        and len(execution_plan) > 1
+                        and not context.agent_outputs
+                    ):
+                        result = AgentResult(
+                            agent_name=agent_name,
+                            status="SKIPPED",
+                            error="No successful upstream agent outputs",
+                        )
+                        context.agent_results.append(result)
+                        results.append(result)
+                        continue
+
+                    # Create child execution log.
+                    child_id = self.repository.create_execution(
+                        user_id=user_id,
+                        agent_name=agent_name.value,
+                        execution_type="AGENT",
+                        parent_execution_id=parent_id,
+                        trace_id=active_trace_id,
+                        metadata={
+                            "message": message,
+                        },
+                    )
+
+                    result = await self.executor.execute(
+                        agent_name,
+                        context,
+                    )
+
+                    results.append(result)
+
+                    self.repository.complete_execution(
+                        execution_id=child_id,
+                        status=result.status,
+                        metadata={
+                            "output": result.output,
+                        },
+                        error_code=(
+                            "AGENT_EXECUTION_ERROR"
+                            if result.status == "FAILED"
+                            else None
+                        ),
+                        error_message=result.error,
+                    )
+
+                completed = sum(
+                    r.status == "COMPLETED" for r in results
+                )
+                failed = sum(
+                    r.status == "FAILED" for r in results
+                )
+
+                skipped = sum(
+                    r.status == "SKIPPED" for r in results
+                )
+
+                if completed == len(results):
+                    status = ExecutionStatus.COMPLETED
+
+                elif completed > 0:
+                    status = ExecutionStatus.PARTIALLY_COMPLETED
+
+                else:
+                    status = ExecutionStatus.FAILED
+
+                workflow_status_label = status.value
+                workflow_error_code = (
                     "WORKFLOW_PARTIAL_FAILURE"
                     if failed or skipped
                     else None
-                ),
-            )
+                )
 
-            return OrchestrationResponse(
-                execution_id=parent_id,
-                status=status,
-                executed_agents=results,
-                final_response={
-                    "agent_outputs": context.get_all_outputs(),
-                    "message": (
-                        "Workflow completed successfully"
-                        if not failed and not skipped
-                        else "Workflow completed with exceptions"
-                    ),
-                },
-            )
+                self.repository.complete_execution(
+                    execution_id=parent_id,
+                    status=status.value,
+                    metadata={
+                        "executed_agents": [
+                            {
+                                "agent": r.agent_name.value,
+                                "status": r.status,
+                            }
+                            for r in results
+                        ],
+                        "successful_count": completed,
+                        "failed_count": failed,
+                        "skipped_count": skipped,
+                    },
+                    error_code=workflow_error_code,
+                )
 
-        except Exception as exc:
+                return OrchestrationResponse(
+                    execution_id=parent_id,
+                    status=status,
+                    executed_agents=results,
+                    final_response={
+                        "agent_outputs": context.get_all_outputs(),
+                        "message": (
+                            "Workflow completed successfully"
+                            if not failed and not skipped
+                            else "Workflow completed with exceptions"
+                        ),
+                    },
+                )
 
-            self.repository.complete_execution(
-                execution_id=parent_id,
-                status="FAILED",
-                error_code="ORCHESTRATION_ERROR",
-                error_message=str(exc),
-            )
+            except Exception as exc:
 
-            raise
+                self.repository.complete_execution(
+                    execution_id=parent_id,
+                    status="FAILED",
+                    error_code="ORCHESTRATION_ERROR",
+                    error_message=str(exc),
+                )
+
+                raise
+
+            finally:
+                record_agent_execution(
+                    agent_name="orchestrator",
+                    execution_type="ORCHESTRATION",
+                    status=workflow_status_label,
+                    duration_seconds=time.perf_counter() - workflow_started,
+                    error_code=workflow_error_code,
+                )

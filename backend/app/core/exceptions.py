@@ -1,6 +1,8 @@
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 
+from app.observability.metrics import record_application_exception
+
 
 class AppError(Exception):
     """Base application exception carrying a safe HTTP status code and detail."""
@@ -71,6 +73,7 @@ class StorageOperationError(AppError):
 
 async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
     """Serialize AppError exceptions using FastAPI's standard detail envelope."""
+    record_application_exception(type(exc).__name__)
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.detail},
