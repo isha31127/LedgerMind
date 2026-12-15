@@ -24,7 +24,7 @@ class PaginationParams(BaseModel):
 
 
 class PaginatedResponse(BaseModel, Generic[T]):
-    """Standardized pagination envelope documented in docs/api-contracts.md."""
+    """Standardized pagination envelope"""
 
     items: list[T]
     total: int = Field(ge=0)

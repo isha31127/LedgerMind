@@ -1,4 +1,4 @@
-
+from typing import Any, Literal
 from uuid import UUID
 
 from psycopg import Connection

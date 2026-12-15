@@ -3,7 +3,7 @@ import logging
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer
+from fastapi.security import HTTPBearer, OAuth2PasswordBearer
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
 

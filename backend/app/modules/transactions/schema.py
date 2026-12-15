@@ -8,6 +8,7 @@ from app.schemas.enums import TransactionSource, TransactionType
 from app.schemas.validators import (
     PositiveNumeric15_2,
     RequestSchema,
+    UTCDateTime,
     stripped_string,
 )
 
@@ -25,7 +26,7 @@ class TransactionCreate(RequestSchema):
     transaction_type: TransactionType
     merchant: MerchantName | None = None
     description: str | None = None
-    transaction_date: datetime
+    transaction_date: UTCDateTime
     source: TransactionSource
 
 
@@ -39,9 +40,8 @@ class TransactionUpdate(RequestSchema):
     transaction_type: TransactionType = Field(default=None)
     merchant: MerchantName | None = Field(default=None)
     description: str | None = Field(default=None)
-    transaction_date: datetime = Field(default=None)
+    transaction_date: UTCDateTime = Field(default=None)
     source: TransactionSource = Field(default=None)
-
 
 class TransactionResponse(BaseModel):
     """Response schema representing a persisted financial transaction record."""

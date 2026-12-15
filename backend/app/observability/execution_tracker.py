@@ -1,58 +1,46 @@
 from langchain_core.callbacks import BaseCallbackHandler
 import logging
+import time
 from typing import Any, Literal
 from uuid import UUID
-from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
+from app.modules.advisor import repository
+from app.observability.metrics import record_tool_execution
 
 logger = logging.getLogger(__name__)
 
 ExecutionType = Literal["AGENT", "TOOL"]
+
 ExecutionStatus = Literal["SUCCESS", "FAILED"]
 
 
 def start_execution(
     pool: ConnectionPool,
-    user_id: UUID | None,
+    user_id: UUID,
     agent_name: str,
     execution_type: ExecutionType,
     trace_id: str,
     parent_execution_id: UUID | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """
+    Create a new execution record.
 
-    query = """
-        INSERT INTO agent_execution_logs (
-            user_id,
-            agent_name,
-            execution_type,
-            parent_execution_id,
-            status,
-            trace_id,
-            started_at,
-            metadata
-        )
-        VALUES (%s, %s, %s, %s, 'RUNNING', %s, NOW(), %s)
-        RETURNING *
+    New executions always start with RUNNING status.
     """
 
     with pool.connection() as conn:
-        with conn.cursor(row_factory=dict_row) as cur:
-            cur.execute(
-                query,
-                (
-                    user_id,
-                    agent_name,
-                    execution_type,
-                    parent_execution_id,
-                    trace_id,
-                    Jsonb(metadata) if metadata is not None else None,
-                ),
-            )
-            result = cur.fetchone()
+        execution = repository.create_execution(
+            conn=conn,
+            user_id=user_id,
+            agent_name=agent_name,
+            execution_type=execution_type,
+            trace_id=trace_id,
+            parent_execution_id=parent_execution_id,
+            metadata=metadata,
+        )
 
-    return dict(result)
+    return execution
 
 
 def finish_execution(
@@ -62,36 +50,28 @@ def finish_execution(
     error_code: str | None = None,
     error_message: str | None = None,
 ) -> dict[str, Any] | None:
+    """
+    Finish an execution with SUCCESS or FAILED status.
 
-    query = """
-        UPDATE agent_execution_logs
-        SET
-            status = %s,
-            completed_at = NOW(),
-            duration_ms = (
-                EXTRACT(EPOCH FROM (NOW() - started_at)) * 1000
-            )::BIGINT,
-            error_code = %s,
-            error_message = %s
-        WHERE id = %s
-          AND status = 'RUNNING'
-        RETURNING *
+    Only RUNNING executions can be finalized.
     """
 
     with pool.connection() as conn:
-        with conn.cursor(row_factory=dict_row) as cur:
-            cur.execute(
-                query,
-                (
-                    status,
-                    error_code,
-                    error_message,
-                    execution_id,
-                ),
-            )
-            result = cur.fetchone()
+        execution = repository.update_execution_status(
+            conn=conn,
+            execution_id=execution_id,
+            status=status,
+            error_code=error_code,
+            error_message=error_message,
+        )
 
-    return dict(result) if result else None
+    if execution is None:
+        logger.warning(
+            "Execution could not be finalized. "
+            "It may not exist or may already be completed."
+        )
+
+    return execution
 
 class ExecutionTrackingCallbackHandler(BaseCallbackHandler):
 
@@ -110,6 +90,7 @@ class ExecutionTrackingCallbackHandler(BaseCallbackHandler):
         self.parent_execution_id = parent_execution_id
 
         self.tool_executions: dict[UUID, UUID] = {}
+        self._tool_timings: dict[UUID, tuple[str, float]] = {}
 
     def on_tool_start(
         self,
@@ -121,6 +102,7 @@ class ExecutionTrackingCallbackHandler(BaseCallbackHandler):
     ) -> None:
 
         tool_name = serialized.get("name", "unknown_tool")
+        self._tool_timings[run_id] = (tool_name, time.perf_counter())
 
         try:
             execution = start_execution(
@@ -130,7 +112,9 @@ class ExecutionTrackingCallbackHandler(BaseCallbackHandler):
                 execution_type="TOOL",
                 trace_id=self.trace_id,
                 parent_execution_id=self.parent_execution_id,
-                metadata={"input_length": len(input_str)},
+                metadata={
+                    "input_length": len(str(input_str))
+                },
             )
 
             self.tool_executions[run_id] = execution["id"]
@@ -145,6 +129,12 @@ class ExecutionTrackingCallbackHandler(BaseCallbackHandler):
         run_id: UUID,
         **kwargs: Any,
     ) -> None:
+        tool_name, started = self._tool_timings.pop(run_id, ("unknown_tool", time.perf_counter()))
+        record_tool_execution(
+            tool_name=tool_name,
+            status="SUCCESS",
+            duration_seconds=time.perf_counter() - started,
+        )
 
         execution_id = self.tool_executions.pop(run_id, None)
 
@@ -167,6 +157,13 @@ class ExecutionTrackingCallbackHandler(BaseCallbackHandler):
         run_id: UUID,
         **kwargs: Any,
     ) -> None:
+        tool_name, started = self._tool_timings.pop(run_id, ("unknown_tool", time.perf_counter()))
+        record_tool_execution(
+            tool_name=tool_name,
+            status="FAILED",
+            duration_seconds=time.perf_counter() - started,
+            error_code="TOOL_EXECUTION_FAILED",
+        )
 
         execution_id = self.tool_executions.pop(run_id, None)
 
@@ -178,7 +175,7 @@ class ExecutionTrackingCallbackHandler(BaseCallbackHandler):
                 pool=self.pool,
                 execution_id=execution_id,
                 status="FAILED",
-                error_code=type(error).__name__,
+                error_code="TOOL_EXECUTION_FAILED",
                 error_message="Tool execution failed.",
             )
         except Exception:

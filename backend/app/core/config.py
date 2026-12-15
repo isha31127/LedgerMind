@@ -36,6 +36,9 @@ class Settings(BaseSettings):
         default=10 * 1024 * 1024,
         gt=0,
     )
+    enable_metrics_endpoint: bool = True
+    metrics_require_auth: bool = False
+    metrics_auth_token: SecretStr | None = None
 
     @field_validator("statement_upload_dir")
     @classmethod
@@ -56,7 +59,7 @@ class Settings(BaseSettings):
         return value
 
     model_config = SettingsConfigDict(
-        env_file=PROJECT_ROOT / ".env",
+        env_file=(PROJECT_ROOT / ".env", BACKEND_DIR / ".env"),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",

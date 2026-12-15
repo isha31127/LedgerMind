@@ -15,7 +15,12 @@ from app.modules.transactions.request_schema import (
     TransactionFilterParams,
 )
 from app.modules.transactions.schema import TransactionCreate
-from app.schemas.enums import AccountType, CategoryTransactionType, TransactionSource, TransactionType
+from app.schemas.enums import (
+    AccountType,
+    CategoryTransactionType,
+    TransactionSource,
+    TransactionType,
+)
 from app.schemas.pagination import PaginatedResponse, PaginationParams
 
 
@@ -138,3 +143,39 @@ def test_pagination_params_and_paginated_response() -> None:
         items=["a", "b"], total=45, page=1, page_size=20
     )
     assert populated.total_pages == 3
+
+def test_transaction_request_normalizes_datetime_to_utc() -> None:
+    req = TransactionCreateRequest(
+        account_id=uuid4(),
+        amount=Decimal("100.00"),
+        transaction_type="debit",
+        transaction_date="2026-12-14T16:00:00+05:30",
+        source="manual",
+    )
+    assert req.transaction_date == datetime(2026, 12, 14, 10, 30, tzinfo=UTC)
+
+
+def test_transaction_request_rejects_naive_datetime() -> None:
+    with pytest.raises(ValidationError):
+        TransactionCreateRequest(
+            account_id=uuid4(),
+            amount=Decimal("100.00"),
+            transaction_type="debit",
+            transaction_date="2026-12-14T10:30:00",
+            source="manual",
+        )
+
+
+def test_transaction_filter_normalizes_dates_to_utc() -> None:
+    filters = TransactionFilterParams(
+        start_date="2026-12-14T16:00:00+05:30",
+        end_date="2026-12-15T10:00:00Z",
+    )
+    assert filters.start_date == datetime(2026, 12, 14, 10, 30, tzinfo=UTC)
+    assert filters.end_date == datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("field", ["start_date", "end_date"])
+def test_transaction_filter_rejects_naive_dates(field: str) -> None:
+    with pytest.raises(ValidationError):
+        TransactionFilterParams(**{field: "2026-12-14T10:30:00"})

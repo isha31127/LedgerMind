@@ -11,6 +11,12 @@ from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.db.connection import check_database_connection, close_pool, open_pool
 
+from app.core.logging_config import configure_logging
+from app.core.exception_handlers import global_exception_handler
+from app.observability.middleware import ObservabilityMiddleware
+from app.observability.router import prometheus_router
+
+
 logger = logging.getLogger(__name__)
 
 APP_TITLE = (
@@ -58,8 +64,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Register shared application exception handlers and central API router
+# Register shared application exception handlers, observability middleware, and routers
+app.add_middleware(ObservabilityMiddleware)
 register_exception_handlers(app)
+app.add_exception_handler(Exception, global_exception_handler)
+app.include_router(prometheus_router)
 app.include_router(api_router, prefix="/api/v1")
 
 

@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Any
 
@@ -13,12 +14,23 @@ def validate_currency_code(value: str) -> str:
         )
     return normalized
 
+def validate_utc_datetime(value: datetime) -> datetime:
+    """Require a timezone-aware datetime and normalize it to UTC."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("Datetime must include timezone information.")
+
+    return value.astimezone(UTC)
+
+
+UTCDateTime = Annotated[
+    datetime,
+    AfterValidator(validate_utc_datetime),
+]
 
 class RequestSchema(BaseModel):
     """Base schema for API request payloads; forbids unexpected or generated fields."""
 
     model_config = ConfigDict(extra="forbid")
-
 
 CurrencyCode = Annotated[
     str,
@@ -37,7 +49,7 @@ Numeric15_2 = Annotated[
 PositiveNumeric15_2 = Annotated[
     Decimal,
     Field(
-        gt=Decimal("0"),
+        gt=Decimal(0),
         max_digits=15,
         decimal_places=2,
         allow_inf_nan=False,

@@ -11,6 +11,7 @@ from app.core.db_helpers import (
     fetch_one_dict,
 )
 from app.modules.categories.schema import CategoryCreate
+from app.schemas.enums import CategoryTransactionType
 
 CATEGORY_COLUMNS = "id, user_id, name, transaction_type, is_system, created_at"
 UPDATABLE_CATEGORY_COLUMNS = frozenset({"name", "transaction_type"})
@@ -49,28 +50,19 @@ class CategoryRepository:
         *,
         exclude_id: UUID | None = None,
     ) -> bool:
-        """Check case-insensitive category name uniqueness for a user."""
-        if exclude_id is None:
-            row = fetch_one_dict(
-                conn,
-                """
-                SELECT id
-                FROM transaction_categories
-                WHERE user_id = %s AND LOWER(name) = LOWER(%s)
-                """,
-                (user_id, name),
-            )
-        else:
-            row = fetch_one_dict(
-                conn,
-                """
-                SELECT id
-                FROM transaction_categories
-                WHERE user_id = %s AND LOWER(name) = LOWER(%s) AND id <> %s
-                """,
-                (user_id, name, exclude_id),
-            )
-        return row is not None
+        """Check whether the name is taken by the user's or a system category."""
+        query = """
+            SELECT id
+            FROM transaction_categories
+            WHERE (user_id = %s OR (is_system = TRUE AND user_id IS NULL))
+              AND LOWER(name) = LOWER(%s)
+        """
+        params: tuple[Any, ...] = (user_id, name)
+        if exclude_id is not None:
+            query += " AND id <> %s"
+            params += (exclude_id,)
+        query += " LIMIT 1"
+        return fetch_one_dict(conn, query, params) is not None
 
     def list_accessible(
         self,
@@ -79,27 +71,34 @@ class CategoryRepository:
         *,
         limit: int,
         offset: int,
+        transaction_type: CategoryTransactionType | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         """List shared system categories and custom categories owned by user_id."""
+        where_clause = "((is_system = TRUE AND user_id IS NULL) OR user_id = %s)"
+        filter_params: tuple[Any, ...] = (user_id,)
+        if transaction_type is not None:
+            where_clause += " AND transaction_type = %s"
+            filter_params += (transaction_type,)
+
         total = fetch_count(
             conn,
-            """
+            f"""
             SELECT COUNT(*) AS total
             FROM transaction_categories
-            WHERE (is_system = TRUE AND user_id IS NULL) OR user_id = %s
+            WHERE {where_clause}
             """,
-            (user_id,),
+            filter_params,
         )
         rows = fetch_all_dicts(
             conn,
             f"""
             SELECT {CATEGORY_COLUMNS}
             FROM transaction_categories
-            WHERE (is_system = TRUE AND user_id IS NULL) OR user_id = %s
+            WHERE {where_clause}
             ORDER BY is_system DESC, name ASC
             LIMIT %s OFFSET %s
             """,
-            (user_id, limit, offset),
+            (*filter_params, limit, offset),
         )
         return rows, total
 
@@ -136,6 +135,74 @@ class CategoryRepository:
             """,
             (category_id, user_id),
         )
+
+    def is_referenced(self, conn: Connection, category_id: UUID) -> bool:
+        """Check whether any transaction, recurring entry or budget uses it."""
+        row = fetch_one_dict(
+            conn,
+            """
+            SELECT (
+                EXISTS (SELECT 1 FROM transactions WHERE category_id = %s)
+                OR EXISTS (
+                    SELECT 1 FROM recurring_transactions WHERE category_id = %s
+                )
+                OR EXISTS (SELECT 1 FROM budgets WHERE category_id = %s)
+            ) AS referenced
+            """,
+            (category_id, category_id, category_id),
+        )
+        return bool(row and row["referenced"])
+
+    def has_budget_conflict(
+        self,
+        conn: Connection,
+        user_id: UUID,
+        source_id: UUID,
+        target_id: UUID,
+    ) -> bool:
+        """Check whether moving budgets would create identical budgets."""
+        row = fetch_one_dict(
+            conn,
+            """
+            SELECT s.id
+            FROM budgets AS s
+            JOIN budgets AS t
+              ON t.user_id = s.user_id
+             AND t.period IS NOT DISTINCT FROM s.period
+             AND t.start_date = s.start_date
+             AND t.end_date IS NOT DISTINCT FROM s.end_date
+            WHERE s.user_id = %s AND s.category_id = %s AND t.category_id = %s
+            LIMIT 1
+            """,
+            (user_id, source_id, target_id),
+        )
+        return row is not None
+
+    def reassign_references(
+        self,
+        conn: Connection,
+        user_id: UUID,
+        source_id: UUID,
+        target_id: UUID,
+    ) -> None:
+        """Move the user's records from one category to another (no commit)."""
+        params = (target_id, user_id, source_id)
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE transactions SET category_id = %s "
+                "WHERE user_id = %s AND category_id = %s",
+                params,
+            )
+            cur.execute(
+                "UPDATE recurring_transactions SET category_id = %s "
+                "WHERE user_id = %s AND category_id = %s",
+                params,
+            )
+            cur.execute(
+                "UPDATE budgets SET category_id = %s "
+                "WHERE user_id = %s AND category_id = %s",
+                params,
+            )
 
     def update(
         self,
