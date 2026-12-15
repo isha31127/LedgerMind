@@ -65,6 +65,7 @@ class AuthService:
                 email=payload.email,
                 password_hash=password_hash,
             )
+            self._repo.assign_role(conn, created_row["id"], "USER")
             conn.commit()
         except DuplicateEmailError:
             conn.rollback()

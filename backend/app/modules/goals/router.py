@@ -10,6 +10,7 @@ from app.db.connection import get_db_connection
 # IMPORTANT:
 # Use the exact same get_current_user import used in your
 # existing accounts router. Do not create a second auth dependency.
+from app.core.authorization import PermissionCode, require_permissions
 from app.core.dependencies import get_current_user
 
 from app.modules.auth.schema import UserResponse
@@ -39,6 +40,7 @@ service = GoalService()
     "",
     response_model=GoalResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permissions(PermissionCode.GOAL_CREATE))],
 )
 def create_goal(
     payload: GoalCreate,
@@ -59,6 +61,7 @@ def create_goal(
 @router.get(
     "",
     response_model=list[GoalResponse],
+    dependencies=[Depends(require_permissions(PermissionCode.GOAL_READ))],
 )
 def list_goals(
     conn: Annotated[Connection, Depends(get_db_connection)],
@@ -81,6 +84,7 @@ def list_goals(
 @router.get(
     "/{goal_id}",
     response_model=GoalResponse,
+    dependencies=[Depends(require_permissions(PermissionCode.GOAL_READ))],
 )
 def get_goal(
     goal_id: UUID,
@@ -101,6 +105,7 @@ def get_goal(
 @router.patch(
     "/{goal_id}",
     response_model=GoalResponse,
+    dependencies=[Depends(require_permissions(PermissionCode.GOAL_UPDATE))],
 )
 def update_goal(
     goal_id: UUID,
@@ -123,6 +128,7 @@ def update_goal(
 @router.delete(
     "/{goal_id}",
     status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_permissions(PermissionCode.GOAL_DELETE))],
 )
 def delete_goal(
     goal_id: UUID,
@@ -145,6 +151,7 @@ def delete_goal(
     "/{goal_id}/contributions",
     response_model=ContributionResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permissions(PermissionCode.GOAL_CREATE))],
 )
 def add_contribution(
     goal_id: UUID,
@@ -167,6 +174,7 @@ def add_contribution(
 @router.get(
     "/{goal_id}/contributions",
     response_model=list[ContributionResponse],
+    dependencies=[Depends(require_permissions(PermissionCode.GOAL_READ))],
 )
 def list_contributions(
     goal_id: UUID,

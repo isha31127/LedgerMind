@@ -9,6 +9,7 @@ from datetime import date
 from app.modules.budgets.analysis_schema import BudgetAnalysisResponse
 from app.modules.budgets.analysis_service import BudgetAnalysisService
 from app.db.connection import get_db_connection
+from app.core.authorization import PermissionCode, require_permissions
 from app.core.dependencies import get_current_user
 from app.modules.auth.schema import UserResponse
 from app.modules.budgets.schema import BudgetCreate, BudgetResponse, BudgetUpdate
@@ -38,6 +39,7 @@ CurrentUser = Annotated[
     "",
     response_model=BudgetResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permissions(PermissionCode.BUDGET_CREATE))],
 )
 def create_budget(
     payload: BudgetCreate,
@@ -56,6 +58,7 @@ def create_budget(
     "",
     response_model=list[BudgetResponse],
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_permissions(PermissionCode.BUDGET_READ))],
 )
 def list_budgets(
     conn: DbConnection,
@@ -71,6 +74,7 @@ def list_budgets(
     "/analysis",
     response_model=BudgetAnalysisResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_permissions(PermissionCode.BUDGET_READ))],
 )
 def analyze_budgets(
     start_date: date,
@@ -90,6 +94,7 @@ def analyze_budgets(
     "/{budget_id}",
     response_model=BudgetResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_permissions(PermissionCode.BUDGET_READ))],
 )
 def get_budget(
     budget_id: UUID,
@@ -108,6 +113,7 @@ def get_budget(
     "/{budget_id}",
     response_model=BudgetResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_permissions(PermissionCode.BUDGET_UPDATE))],
 )
 def update_budget(
     budget_id: UUID,
@@ -127,6 +133,7 @@ def update_budget(
 @router.delete(
     "/{budget_id}",
     status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_permissions(PermissionCode.BUDGET_DELETE))],
 )
 def delete_budget(
     budget_id: UUID,

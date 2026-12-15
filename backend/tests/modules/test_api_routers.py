@@ -17,9 +17,21 @@ os.environ.setdefault(
     "test-jwt-secret-key-at-least-32-bytes-long",
 )
 
+from typing import Annotated
+
+from fastapi import Depends
+
+from app.core.authorization import (
+    AuthorizationContext,
+    ROLE_PERMISSIONS,
+    RoleName,
+    get_authorization_context,
+)
+from app.core.dependencies import get_current_user
 from app.core.security import create_access_token
 from app.db.connection import get_db_connection
 from app.main import app
+from app.modules.auth.schema import UserResponse
 from tests.modules.conftest import FakeConnection
 
 
@@ -76,7 +88,19 @@ def _client_with_conn(conn: FakeConnection) -> TestClient:
     def _override_db():
         yield conn
 
+    def _override_authz(
+        current_user: Annotated[UserResponse, Depends(get_current_user)],
+    ) -> AuthorizationContext:
+        return AuthorizationContext(
+            user=current_user,
+            roles=frozenset({RoleName.USER.value}),
+            permissions=frozenset(
+                perm.value for perm in ROLE_PERMISSIONS[RoleName.USER]
+            ),
+        )
+
     app.dependency_overrides[get_db_connection] = _override_db
+    app.dependency_overrides[get_authorization_context] = _override_authz
     return TestClient(app)
 
 
