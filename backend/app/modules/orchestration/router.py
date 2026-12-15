@@ -7,6 +7,7 @@ from app.core.dependencies import (
     get_current_user,
     get_db_pool,
 )
+from app.core.observability import get_trace_id
 
 from app.modules.orchestration.schema import (
     OrchestrationRequest,
@@ -43,6 +44,7 @@ async def execute_workflow(
             message=request.message,
             input_data=request.input_data,
             agents=request.agents,
+            trace_id=get_trace_id(),
         )
 
     except ValueError as exc:

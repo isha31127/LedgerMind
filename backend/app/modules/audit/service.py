@@ -10,6 +10,7 @@ from psycopg import Connection
 from app.core.db_helpers import map_psycopg_error
 from app.core.exceptions import ForbiddenOperationError
 from app.core.logging_config import request_id_var, sanitize
+from app.core.observability import get_trace_id
 from app.modules.audit.repository import AuditRepository
 from app.modules.audit.schema import (
     AuditActorType,
@@ -109,6 +110,7 @@ class AuditService:
     ) -> None:
         """Append a sanitized audit record inside the caller's DB transaction."""
         safe_metadata = _sanitize_metadata(metadata)
+        active_trace_id = trace_id or get_trace_id()
         self._repo.create_audit_log(
             conn,
             actor_user_id=actor_user_id,
@@ -117,7 +119,7 @@ class AuditService:
             resource_type=resource_type[:50],
             resource_id=resource_id,
             request_id=_current_request_uuid(),
-            trace_id=trace_id[:64] if trace_id else None,
+            trace_id=active_trace_id[:64] if active_trace_id else None,
             outcome=outcome,
             metadata=safe_metadata,
             created_at=datetime.now(UTC),
@@ -140,6 +142,7 @@ class AuditService:
         safe_ip = _normalize_ip_address(ip_address)
         safe_ua = user_agent[:500] if user_agent else None
         safe_reason = failure_reason[:255] if failure_reason else None
+        active_trace_id = trace_id or get_trace_id()
 
         try:
             self._repo.create_auth_event(
@@ -151,7 +154,7 @@ class AuditService:
                 user_agent=safe_ua,
                 failure_reason=safe_reason,
                 request_id=_current_request_uuid(),
-                trace_id=trace_id[:64] if trace_id else None,
+                trace_id=active_trace_id[:64] if active_trace_id else None,
                 created_at=datetime.now(UTC),
             )
             if commit:

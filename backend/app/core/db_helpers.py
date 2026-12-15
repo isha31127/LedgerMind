@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from enum import StrEnum
 import logging
+import time
 from typing import Any
 
 import psycopg
@@ -8,6 +9,8 @@ from psycopg import Connection, errors, sql
 from psycopg.rows import dict_row
 
 from app.core.exceptions import ConflictError, DatabaseOperationError
+from app.observability.metrics import record_database_error, record_db_query
+from app.observability.tracing import start_span
 
 logger = logging.getLogger(__name__)
 
@@ -26,9 +29,14 @@ def fetch_one_dict(
 ) -> dict[str, Any] | None:
     """Execute a query and return a single row as a dict, or None."""
     bound_params = tuple(normalize_sql_value(item) for item in params)
-    with conn.cursor(row_factory=dict_row) as cur:
-        cur.execute(query, bound_params)
-        row = cur.fetchone()
+    started = time.perf_counter()
+    try:
+        with start_span("db.fetch_one", component="database", only_if_active=True):
+            with conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(query, bound_params)
+                row = cur.fetchone()
+    finally:
+        record_db_query("fetch_one", time.perf_counter() - started)
     return dict(row) if row is not None else None
 
 
@@ -39,9 +47,14 @@ def fetch_all_dicts(
 ) -> list[dict[str, Any]]:
     """Execute a query and return all rows as a list of dicts."""
     bound_params = tuple(normalize_sql_value(item) for item in params)
-    with conn.cursor(row_factory=dict_row) as cur:
-        cur.execute(query, bound_params)
-        rows = cur.fetchall()
+    started = time.perf_counter()
+    try:
+        with start_span("db.fetch_all", component="database", only_if_active=True):
+            with conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(query, bound_params)
+                rows = cur.fetchall()
+    finally:
+        record_db_query("fetch_all", time.perf_counter() - started)
     return [dict(row) for row in rows]
 
 
@@ -64,9 +77,14 @@ def execute_delete(
 ) -> bool:
     """Execute a DELETE statement and return True if at least one row was deleted."""
     bound_params = tuple(normalize_sql_value(item) for item in params)
-    with conn.cursor() as cur:
-        cur.execute(query, bound_params)
-        return cur.rowcount > 0
+    started = time.perf_counter()
+    try:
+        with start_span("db.delete", component="database", only_if_active=True):
+            with conn.cursor() as cur:
+                cur.execute(query, bound_params)
+                return cur.rowcount > 0
+    finally:
+        record_db_query("delete", time.perf_counter() - started)
 
 
 def build_update_parts(
@@ -93,4 +111,5 @@ def map_psycopg_error(
     logger.warning("Database operation error (%s).", type(exc).__name__)
     if isinstance(exc, (errors.ForeignKeyViolation, errors.UniqueViolation)):
         return ConflictError(conflict_detail)
+    record_database_error("query")
     return DatabaseOperationError()

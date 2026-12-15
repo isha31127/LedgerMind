@@ -36,6 +36,9 @@ class Settings(BaseSettings):
         default=10 * 1024 * 1024,
         gt=0,
     )
+    enable_metrics_endpoint: bool = True
+    metrics_require_auth: bool = False
+    metrics_auth_token: SecretStr | None = None
 
     @field_validator("statement_upload_dir")
     @classmethod

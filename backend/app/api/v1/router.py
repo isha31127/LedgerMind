@@ -12,6 +12,7 @@ from app.modules.orchestration.router import router as orchestration_router
 from app.modules.statements.router import router as statements_router
 from app.modules.transactions.router import router as transactions_router
 from app.modules.users.router import admin_router, users_router
+from app.observability.router import monitoring_router
 # Central router for all API v1 modules.
 api_router = APIRouter()
 api_router.include_router(auth_router)
@@ -27,3 +28,4 @@ api_router.include_router(goals_router)
 api_router.include_router(advisor_router)
 api_router.include_router(investment_router)
 api_router.include_router(orchestration_router)
+api_router.include_router(monitoring_router)
