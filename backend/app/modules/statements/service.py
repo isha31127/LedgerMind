@@ -22,6 +22,7 @@ from app.core.exceptions import (
     UnsupportedMediaTypeError,
 )
 from app.modules.accounts.repository import AccountRepository
+from app.modules.audit.service import AuditService
 from app.modules.statements.repository import StatementRepository
 from app.modules.statements.schema import (
     StatementUploadCreate,
@@ -317,10 +318,12 @@ class StatementService:
         storage: LocalStatementStorage | None = None,
         max_file_size_bytes: int | None = None,
         account_repository: AccountRepository | None = None,
+        audit_service: AuditService | None = None,
     ) -> None:
         self._repo = repository or StatementRepository()
         self._account_repo = account_repository or AccountRepository()
         self._storage = storage or LocalStatementStorage()
+        self._audit = audit_service or AuditService()
         self._max_file_size_bytes = (
             max_file_size_bytes
             if max_file_size_bytes is not None
@@ -379,6 +382,18 @@ class StatementService:
 
         try:
             row = self._repo.create(conn, create_payload)
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="STATEMENT_UPLOADED",
+                resource_type="STATEMENT_UPLOAD",
+                resource_id=row["id"],
+                metadata={
+                    "file_type": row["file_type"],
+                    "file_size": validated.file_size,
+                    "has_account_id": account_id is not None,
+                },
+            )
             conn.commit()
         except AppError:
             conn.rollback()
@@ -485,6 +500,17 @@ class StatementService:
             )
             if updated is None:
                 raise ResourceNotFoundError("Statement upload not found.")
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="STATEMENT_STATUS_UPDATED",
+                resource_type="STATEMENT_UPLOAD",
+                resource_id=statement_upload_id,
+                metadata={
+                    "from_status": existing.upload_status.value,
+                    "to_status": payload.upload_status.value,
+                },
+            )
             conn.commit()
         except AppError:
             conn.rollback()

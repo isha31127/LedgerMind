@@ -13,6 +13,7 @@ from app.core.exceptions import (
 )
 from app.core.db_helpers import map_psycopg_error
 
+from app.modules.audit.service import AuditService
 from app.modules.goals.repository import GoalRepository
 from app.modules.goals.schema import (
     GoalCreate,
@@ -24,8 +25,13 @@ from app.modules.goals.schema import (
 
 
 class GoalService:
-    def __init__(self, repository: GoalRepository | None = None):
+    def __init__(
+        self,
+        repository: GoalRepository | None = None,
+        audit_service: AuditService | None = None,
+    ):
         self._repo = repository or GoalRepository()
+        self._audit = audit_service or AuditService()
 
     def _build_goal_response(
         self,
@@ -90,6 +96,14 @@ class GoalService:
 
         try:
             row = self._repo.create(conn, user_id, payload)
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="GOAL_CREATED",
+                resource_type="FINANCIAL_GOAL",
+                resource_id=row["id"],
+                metadata={"priority": row["priority"], "status": row["status"]},
+            )
             conn.commit()
 
             return self._build_goal_response(conn, row)
@@ -234,6 +248,14 @@ class GoalService:
 
             response = self._build_goal_response(conn, row)
 
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="GOAL_UPDATED",
+                resource_type="FINANCIAL_GOAL",
+                resource_id=goal_id,
+                metadata={"updated_fields": sorted(updates.keys())},
+            )
             conn.commit()
             return response
 
@@ -285,6 +307,13 @@ class GoalService:
             if not deleted:
                 raise ResourceNotFoundError("Financial goal not found.")
 
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="GOAL_DELETED",
+                resource_type="FINANCIAL_GOAL",
+                resource_id=goal_id,
+            )
             conn.commit()
 
         except AppError:
@@ -377,6 +406,14 @@ class GoalService:
             if updated_goal is None:
                 raise RuntimeError("Goal progress could not be updated.")
 
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=user_id,
+                action="GOAL_CONTRIBUTION_ADDED",
+                resource_type="GOAL_CONTRIBUTION",
+                resource_id=contribution["id"],
+                metadata={"goal_id": str(goal_id)},
+            )
             conn.commit()
 
             return ContributionResponse.model_validate(contribution)

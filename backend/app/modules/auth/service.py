@@ -12,6 +12,13 @@ from app.core.security import (
     hash_password,
     verify_password,
 )
+from app.modules.audit.schema import (
+    AuditActorType,
+    AuditOutcome,
+    AuthEventStatus,
+    AuthEventType,
+)
+from app.modules.audit.service import AuditService
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.schema import (
     LoginResponse,
@@ -42,13 +49,21 @@ class AuthDatabaseError(AuthServiceError):
 class AuthService:
     """Authentication business logic decoupled from HTTP transport."""
 
-    def __init__(self, repository: AuthRepository | None = None) -> None:
+    def __init__(
+        self,
+        repository: AuthRepository | None = None,
+        audit_service: AuditService | None = None,
+    ) -> None:
         self._repo = repository or AuthRepository()
+        self._audit = audit_service or AuditService()
 
     def register_user(
         self,
         conn: Connection,
         payload: UserRegisterRequest,
+        *,
+        client_ip: str | None = None,
+        user_agent: str | None = None,
     ) -> UserResponse:
         """Validate uniqueness, hash password, and create a new user account."""
         try:
@@ -66,6 +81,23 @@ class AuthService:
                 password_hash=password_hash,
             )
             self._repo.assign_role(conn, created_row["id"], "USER")
+            self._audit.record_auth_event(
+                conn,
+                user_id=created_row["id"],
+                event_type=AuthEventType.REGISTRATION,
+                status=AuthEventStatus.SUCCESS,
+                ip_address=client_ip,
+                user_agent=user_agent,
+            )
+            self._audit.record_audit_log(
+                conn,
+                actor_user_id=created_row["id"],
+                actor_type=AuditActorType.USER,
+                action="USER_REGISTERED",
+                resource_type="USER",
+                resource_id=created_row["id"],
+                outcome=AuditOutcome.SUCCESS,
+            )
             conn.commit()
         except DuplicateEmailError:
             conn.rollback()
@@ -91,6 +123,9 @@ class AuthService:
         self,
         conn: Connection,
         payload: UserLoginRequest,
+        *,
+        client_ip: str | None = None,
+        user_agent: str | None = None,
     ) -> LoginResponse:
         """Verify user credentials and issue a signed JWT access token."""
         try:
@@ -104,11 +139,40 @@ class AuthService:
 
         if user_row is None:
             dummy_verify_password(payload.password)
+            self._audit.record_auth_event(
+                conn,
+                user_id=None,
+                event_type=AuthEventType.LOGIN,
+                status=AuthEventStatus.FAILURE,
+                ip_address=client_ip,
+                user_agent=user_agent,
+                failure_reason="invalid_credentials",
+                commit=True,
+            )
             raise InvalidCredentialsError("Invalid email or password.")
 
         if not verify_password(payload.password, user_row["password_hash"]):
+            self._audit.record_auth_event(
+                conn,
+                user_id=user_row["id"],
+                event_type=AuthEventType.LOGIN,
+                status=AuthEventStatus.FAILURE,
+                ip_address=client_ip,
+                user_agent=user_agent,
+                failure_reason="invalid_credentials",
+                commit=True,
+            )
             raise InvalidCredentialsError("Invalid email or password.")
 
+        self._audit.record_auth_event(
+            conn,
+            user_id=user_row["id"],
+            event_type=AuthEventType.LOGIN,
+            status=AuthEventStatus.SUCCESS,
+            ip_address=client_ip,
+            user_agent=user_agent,
+            commit=True,
+        )
         access_token = create_access_token(user_row["id"])
         user = UserResponse(
             id=user_row["id"],
