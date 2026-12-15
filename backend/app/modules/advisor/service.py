@@ -1,9 +1,11 @@
 
 import logging
+import time
 from uuid import UUID, uuid4
 
 from psycopg_pool import ConnectionPool
 
+from app.core.observability import get_trace_id
 from app.modules.advisor import repository
 from app.modules.advisor.workflow import run_advisor_workflow
 from app.observability.execution_tracker import (
@@ -11,6 +13,11 @@ from app.observability.execution_tracker import (
     finish_execution,
     start_execution,
 )
+from app.observability.metrics import (
+    agent_execution_in_progress,
+    record_agent_execution,
+)
+from app.observability.tracing import start_span
 from app.modules.advisor.schema import (
     AdvisorExecutionResponse,
     AdvisorExecutionListResponse,
@@ -124,75 +131,95 @@ def chat_with_advisor(
         )
 
     # 4. Start the parent agent execution.
-    trace_id = uuid4().hex
+    started = time.perf_counter()
+    agent_execution_in_progress.inc(agent_name="financial_advisor")
+    with start_span(
+        "agent.financial_advisor",
+        component="advisor",
+        attributes={"agent.name": "financial_advisor", "session_id": str(session_id)},
+    ):
+        trace_id = get_trace_id() or uuid4().hex
 
-    execution = start_execution(
-        pool=pool,
-        user_id=user_id,
-        agent_name="financial_advisor",
-        execution_type="AGENT",
-        trace_id=trace_id,
-        metadata={"session_id": str(session_id)},
-    )
-
-    execution_id = execution["id"]
-
-    callback_handler = ExecutionTrackingCallbackHandler(
-        pool=pool,
-        user_id=user_id,
-        trace_id=trace_id,
-        parent_execution_id=execution_id,
-    )
-
-    try:
-        # 5. Run the LangGraph workflow.
-        answer = run_advisor_workflow(
-            history=history,
-            tools=tools or [],
-            callbacks=[callback_handler],
+        execution = start_execution(
+            pool=pool,
+            user_id=user_id,
+            agent_name="financial_advisor",
+            execution_type="AGENT",
+            trace_id=trace_id,
+            metadata={"session_id": str(session_id)},
         )
 
-        # 6. Save the assistant's response.
-        with pool.connection() as conn:
-            saved_response = repository.create_message(
-                conn=conn,
-                session_id=session_id,
-                user_id=user_id,
-                role="assistant",
-                content=answer,
-                agent_name="financial_advisor",
+        execution_id = execution["id"]
+
+        callback_handler = ExecutionTrackingCallbackHandler(
+            pool=pool,
+            user_id=user_id,
+            trace_id=trace_id,
+            parent_execution_id=execution_id,
+        )
+
+        try:
+            # 5. Run the LangGraph workflow.
+            answer = run_advisor_workflow(
+                history=history,
+                tools=tools or [],
+                callbacks=[callback_handler],
             )
 
-            if saved_response is None:
-                raise ValueError(
-                    "Unable to save advisor response."
+            # 6. Save the assistant's response.
+            with pool.connection() as conn:
+                saved_response = repository.create_message(
+                    conn=conn,
+                    session_id=session_id,
+                    user_id=user_id,
+                    role="assistant",
+                    content=answer,
+                    agent_name="financial_advisor",
                 )
 
-        # 7. Mark parent execution successful.
-        finish_execution(
-            pool=pool,
-            execution_id=execution_id,
-            status="SUCCESS",
-        )
+                if saved_response is None:
+                    raise ValueError(
+                        "Unable to save advisor response."
+                    )
 
-        return {
-            "session_id": session_id,
-            "trace_id": trace_id,
-            "answer": answer,
-        }
+            # 7. Mark parent execution successful.
+            finish_execution(
+                pool=pool,
+                execution_id=execution_id,
+                status="SUCCESS",
+            )
+            record_agent_execution(
+                agent_name="financial_advisor",
+                execution_type="AGENT",
+                status="SUCCESS",
+                duration_seconds=time.perf_counter() - started,
+            )
 
-    except Exception:
-        logger.exception("Advisor execution failed")
+            return {
+                "session_id": session_id,
+                "trace_id": trace_id,
+                "answer": answer,
+            }
 
-    finish_execution(
-        pool=pool,
-        execution_id=execution["id"],
-        status="FAILED",
-        error_code="ADVISOR_EXECUTION_FAILED",
-        error_message="Advisor execution failed.",
-    )
-
-    raise
+        except Exception:
+            logger.exception("Advisor execution failed")
+            finish_execution(
+                pool=pool,
+                execution_id=execution["id"],
+                status="FAILED",
+                error_code="ADVISOR_EXECUTION_FAILED",
+                error_message="Advisor execution failed.",
+            )
+            record_agent_execution(
+                agent_name="financial_advisor",
+                execution_type="AGENT",
+                status="FAILED",
+                duration_seconds=time.perf_counter() - started,
+                error_code="ADVISOR_EXECUTION_FAILED",
+            )
+            raise
+        finally:
+            agent_execution_in_progress.dec(agent_name="financial_advisor")
 
 def get_trace_executions(
     pool: ConnectionPool,

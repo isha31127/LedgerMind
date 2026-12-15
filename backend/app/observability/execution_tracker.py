@@ -1,9 +1,11 @@
 from langchain_core.callbacks import BaseCallbackHandler
 import logging
+import time
 from typing import Any, Literal
 from uuid import UUID
 from psycopg_pool import ConnectionPool
 from app.modules.advisor import repository
+from app.observability.metrics import record_tool_execution
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +90,7 @@ class ExecutionTrackingCallbackHandler(BaseCallbackHandler):
         self.parent_execution_id = parent_execution_id
 
         self.tool_executions: dict[UUID, UUID] = {}
+        self._tool_timings: dict[UUID, tuple[str, float]] = {}
 
     def on_tool_start(
         self,
@@ -99,12 +102,13 @@ class ExecutionTrackingCallbackHandler(BaseCallbackHandler):
     ) -> None:
 
         tool_name = serialized.get("name", "unknown_tool")
+        self._tool_timings[run_id] = (tool_name, time.perf_counter())
 
         try:
             execution = start_execution(
                 pool=self.pool,
                 user_id=self.user_id,
-                agent_name=serialized.get("name", "unknown_tool"),
+                agent_name=tool_name,
                 execution_type="TOOL",
                 trace_id=self.trace_id,
                 parent_execution_id=self.parent_execution_id,
@@ -125,6 +129,12 @@ class ExecutionTrackingCallbackHandler(BaseCallbackHandler):
         run_id: UUID,
         **kwargs: Any,
     ) -> None:
+        tool_name, started = self._tool_timings.pop(run_id, ("unknown_tool", time.perf_counter()))
+        record_tool_execution(
+            tool_name=tool_name,
+            status="SUCCESS",
+            duration_seconds=time.perf_counter() - started,
+        )
 
         execution_id = self.tool_executions.pop(run_id, None)
 
@@ -147,6 +157,13 @@ class ExecutionTrackingCallbackHandler(BaseCallbackHandler):
         run_id: UUID,
         **kwargs: Any,
     ) -> None:
+        tool_name, started = self._tool_timings.pop(run_id, ("unknown_tool", time.perf_counter()))
+        record_tool_execution(
+            tool_name=tool_name,
+            status="FAILED",
+            duration_seconds=time.perf_counter() - started,
+            error_code="TOOL_EXECUTION_FAILED",
+        )
 
         execution_id = self.tool_executions.pop(run_id, None)
 
