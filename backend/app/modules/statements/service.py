@@ -347,6 +347,7 @@ class StatementService:
         self._account_repo = account_repository or AccountRepository()
         self._storage = storage or LocalStatementStorage()
         self._processing_log_repo = StatementProcessingLogRepository()
+        self._audit = audit_service or AuditService()
         self._max_file_size_bytes = (
             max_file_size_bytes
             if max_file_size_bytes is not None
