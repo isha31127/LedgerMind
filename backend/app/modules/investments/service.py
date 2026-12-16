@@ -12,6 +12,16 @@ from app.modules.investments.schema import (
     InvestmentResearchFilters,
     InvestmentResearchListResponse,
 )
+from app.core.config import settings
+from app.modules.investments.provider import (
+    AlphaVantageProvider,
+    InvestmentProviderError,
+)
+from app.modules.investments.schema import (
+    InvestmentResearchRetrieveRequest,
+    InvestmentResearchRetrieveResponse,
+    InvestmentMarketData,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +35,15 @@ class InvestmentResearchNotFoundError(Exception):
 
 
 class InvestmentResearchService:
+    
+    def __init__(self, provider: AlphaVantageProvider | None = None):
+        api_key = (
+            settings.alpha_vantage_api_key.get_secret_value()
+            if settings.alpha_vantage_api_key
+            else None
+        )
+
+        self.provider = provider or AlphaVantageProvider(api_key)
 
     def create_research(
         self,
@@ -96,4 +115,69 @@ class InvestmentResearchService:
             page=filters.page,
             page_size=filters.page_size,
             total_pages=total_pages,
+        )
+
+
+    def retrieve_market_research(
+        self,
+        conn: Connection,
+        user_id: UUID,
+        payload: InvestmentResearchRetrieveRequest,
+    ) -> InvestmentResearchRetrieveResponse:
+        """Retrieve market data and persist the research record."""
+
+        market_data = InvestmentMarketData.model_validate(
+            self.provider.fetch_market_data(
+                ticker_symbol=payload.ticker_symbol,
+                asset_class=payload.asset_class,
+            )
+        )
+
+        market_data_json = market_data.model_dump(mode="json")
+
+        freshness_description = (
+            "live spot price"
+            if market_data.data_freshness == "live_spot"
+            else "latest available end-of-day quote"
+        )
+
+        research_data = {
+            "ticker_symbol": market_data.ticker_symbol,
+            "asset_name": None,
+            "asset_class": market_data.asset_class,
+            "sentiment": "not_assessed",
+            "summary": (
+                f"{freshness_description.capitalize()} retrieved from "
+                f"{market_data.provider}. No investment sentiment analysis "
+                "or investment recommendation was generated."
+            ),
+            "research_source": {
+                "provider": market_data.provider,
+                "endpoint": market_data.source_endpoint,
+                "retrieved_at": market_data.retrieved_at.isoformat(),
+                "price_date": (
+                    market_data.price_date.isoformat()
+                    if market_data.price_date
+                    else None
+                ),
+                "market_data": market_data_json,
+            },
+        }
+
+        try:
+            record = repository.create_research(
+                conn=conn,
+                user_id=user_id,
+                research_data=research_data,
+            )
+        except PsycopgError as exc:
+            logger.error(
+                "Database error while saving retrieved investment research: %s",
+                type(exc).__name__,
+            )
+            raise InvestmentDatabaseError from None
+
+        return InvestmentResearchRetrieveResponse(
+            research=record,
+            market_data=market_data,
         )

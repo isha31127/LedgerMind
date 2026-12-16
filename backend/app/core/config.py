@@ -28,6 +28,7 @@ class Settings(BaseSettings):
 
     groq_api_key: SecretStr | None = None
     groq_model: str | None = None
+    alpha_vantage_api_key: SecretStr | None = None
 
     statement_upload_dir: Path = Field(
         default=BACKEND_DIR / "storage" / "statements"
