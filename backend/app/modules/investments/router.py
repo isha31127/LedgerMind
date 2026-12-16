@@ -19,6 +19,17 @@ from app.modules.investments.service import (
     InvestmentResearchNotFoundError,
     InvestmentResearchService,
 )
+from app.modules.investments.provider import (
+    InvestmentDataNotFoundError,
+    InvestmentProviderConfigurationError,
+    InvestmentProviderRateLimitError,
+    InvestmentProviderUnavailableError,
+    UnsupportedInvestmentAssetError,
+)
+from app.modules.investments.schema import (
+    InvestmentResearchRetrieveRequest,
+    InvestmentResearchRetrieveResponse,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -112,3 +123,55 @@ def get_research(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Unable to retrieve investment research record.",
         ) from None
+        
+
+@router.post(
+    "/retrieve",
+    response_model=InvestmentResearchRetrieveResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def retrieve_market_research(
+    payload: InvestmentResearchRetrieveRequest,
+    conn: Annotated[Connection, Depends(get_db_connection)],
+    current_user: Annotated[UserResponse, Depends(get_current_user)],
+):
+    try:
+        return service.retrieve_market_research(
+            conn=conn,
+            user_id=current_user.id,
+            payload=payload,
+        )
+
+    except InvestmentDataNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Investment market data not found.",
+        ) from None
+
+    except UnsupportedInvestmentAssetError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="This investment asset is not supported by the provider.",
+        ) from None
+
+    except InvestmentProviderRateLimitError:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Investment data provider request limit exceeded.",
+        ) from None
+
+    except (
+        InvestmentProviderConfigurationError,
+        InvestmentProviderUnavailableError,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Investment data provider is currently unavailable.",
+        ) from None
+
+    except InvestmentDatabaseError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to save retrieved investment research.",
+        ) from None
+

@@ -1,5 +1,6 @@
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, date
+from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
@@ -7,8 +8,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 
 AssetClass = Literal["equity", "mutual_fund", "gold", "index"]
-Sentiment = Literal["bullish", "neutral", "bearish"]
-
+Sentiment = Literal[
+    "bullish",
+    "neutral",
+    "bearish",
+    "not_assessed",
+]
 
 class RequestSchema(BaseModel):
     """Base class for strict API request payloads."""
@@ -52,7 +57,6 @@ class InvestmentResearchCreate(RequestSchema):
             raise ValueError("Summary cannot be empty.")
 
         return value
-
 
 class InvestmentResearchResponse(BaseModel):
     """Investment research record returned by the API."""
@@ -118,3 +122,52 @@ class InvestmentResearchFilters(BaseModel):
             raise ValueError("start_date cannot be later than end_date.")
 
         return self
+
+
+class InvestmentResearchRetrieveRequest(RequestSchema):
+    """Request to retrieve external investment market data."""
+
+    ticker_symbol: str = Field(min_length=1, max_length=30)
+    asset_class: AssetClass
+
+    @field_validator("ticker_symbol")
+    @classmethod
+    def normalize_ticker_symbol(cls, value: str) -> str:
+        value = value.strip().upper()
+
+        if not value:
+            raise ValueError("Ticker symbol cannot be empty.")
+
+        return value
+
+
+class InvestmentMarketData(BaseModel):
+    """Normalized market data returned by the external provider."""
+
+    ticker_symbol: str
+    asset_class: AssetClass
+    price: Decimal
+    currency: str | None = None
+
+    open: Decimal | None = None
+    high: Decimal | None = None
+    low: Decimal | None = None
+    previous_close: Decimal | None = None
+    change: Decimal | None = None
+    change_percent: Decimal | None = None
+    volume: int | None = None
+
+    price_date: date | None = None
+    price_timestamp: datetime | None = None
+    retrieved_at: datetime
+
+    data_freshness: Literal["end_of_day", "live_spot"]
+    provider: str
+    source_endpoint: str
+
+
+class InvestmentResearchRetrieveResponse(BaseModel):
+    """Persisted research record and its retrieved market data."""
+
+    research: InvestmentResearchResponse
+    market_data: InvestmentMarketData
