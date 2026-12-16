@@ -6,12 +6,17 @@ from pathlib import Path
 import re
 from uuid import UUID, uuid4
 import zipfile
+from datetime import datetime, time, timezone
 
+from pydantic import ValidationError
 from fastapi import UploadFile
 import psycopg
 from psycopg import Connection
 
 from app.core.config import settings
+from app.modules.transactions.repository import TransactionRepository
+from app.modules.transactions.schema import TransactionCreate
+from app.schemas.enums import TransactionSource
 from app.core.db_helpers import map_psycopg_error
 from app.core.exceptions import (
     AppError,
@@ -30,6 +35,8 @@ from app.modules.statements.schema import (
     StatementUploadMetadataResponse,
     StatementUploadResponse,
     StatementUploadStatusUpdate,
+    StatementImportRequest,
+    StatementImportResponse,
 )
 from app.modules.statements.parser.dispatcher import (
     extract_statement_rows,
@@ -348,6 +355,7 @@ class StatementService:
         self._storage = storage or LocalStatementStorage()
         self._processing_log_repo = StatementProcessingLogRepository()
         self._audit = audit_service or AuditService()
+        self._transaction_repo = TransactionRepository()
         self._max_file_size_bytes = (
             max_file_size_bytes
             if max_file_size_bytes is not None
@@ -708,4 +716,214 @@ class StatementService:
 
             raise BusinessValidationError(
                 "Statement processing failed. Please verify the uploaded file."
+            ) from None
+    
+    def import_statement(
+        self,
+        conn: Connection,
+        user_id: UUID,
+        statement_upload_id: UUID,
+        payload: StatementImportRequest,
+    ) -> StatementImportResponse:
+        """Import valid, non-duplicate transactions from an owned statement."""
+
+        statement = self._repo.get_processing_record_by_id_and_user(
+            conn, statement_upload_id, user_id
+        )
+        if statement is None:
+            raise ResourceNotFoundError("Statement upload not found.")
+
+        current_status = StatementUploadStatus(statement["upload_status"])
+        allowed_statuses = {
+            StatementUploadStatus.VALIDATED,
+            StatementUploadStatus.PROCESSING,
+            StatementUploadStatus.FAILED,
+            StatementUploadStatus.PARTIALLY_COMPLETED,
+        }
+        if current_status not in allowed_statuses:
+            raise BusinessValidationError(
+                "This statement cannot be imported in its current status."
+            )
+
+        account_id = payload.account_id or statement["account_id"]
+        if account_id is None:
+            raise BusinessValidationError(
+                "An account must be associated with the statement before import."
+            )
+
+        self._validate_owned_account(conn, user_id, account_id)
+
+        active_log_id = None
+
+        try:
+            self._repo.update_status(
+                conn,
+                statement_upload_id,
+                user_id,
+                StatementUploadStatus.PROCESSING,
+            )
+            conn.commit()
+
+            # Re-run the existing parser; parsed rows are not persisted by LM-26.
+            content = self._storage.read(statement["file_path"])
+            file_type = StatementFileType(statement["file_type"])
+            raw_rows = extract_statement_rows(content, file_type)
+            result = normalize_statement_rows(raw_rows, file_type)
+
+            # Duplicate detection stage.
+            active_log_id = self._processing_log_repo.create_stage_log(
+                conn, statement_upload_id, "duplicate_detection"
+            )
+            conn.commit()
+
+            candidates = []
+            duplicate_rows = 0
+
+            for item in result.transactions:
+                is_duplicate = self._transaction_repo.duplicate_exists(
+                    conn,
+                    user_id=user_id,
+                    account_id=account_id,
+                    transaction_date=item.transaction_date,
+                    amount=item.amount,
+                    transaction_type=item.transaction_type,
+                    description=item.description,
+                )
+                if is_duplicate:
+                    duplicate_rows += 1
+                else:
+                    candidates.append(item)
+
+            self._processing_log_repo.complete_stage_log(
+                conn,
+                active_log_id,
+                status="completed",
+                total_records=len(result.transactions),
+                successful_records=len(result.transactions),
+                failed_records=result.failed_rows,
+            )
+            conn.commit()
+            active_log_id = None
+
+            # Transaction import stage.
+            active_log_id = self._processing_log_repo.create_stage_log(
+                conn, statement_upload_id, "import"
+            )
+            conn.commit()
+
+            imported_rows = 0
+            failed_rows = result.failed_rows
+
+            for item in candidates:
+                try:
+                    transaction = TransactionCreate(
+                        user_id=user_id,
+                        account_id=account_id,
+                        statement_id=statement_upload_id,
+                        category_id=None,
+                        amount=item.amount,
+                        transaction_type=item.transaction_type,
+                        merchant=None,
+                        description=item.description,
+                        transaction_date=datetime.combine(
+                            item.transaction_date,
+                            time.min,
+                            tzinfo=timezone.utc,
+                        ),
+                        source=TransactionSource(file_type.value),
+                    )
+                except ValidationError:
+                    failed_rows += 1
+                    continue
+
+                self._transaction_repo.create(conn, transaction)
+                imported_rows += 1
+
+            processed_rows = imported_rows + duplicate_rows
+
+            if processed_rows > 0 and failed_rows == 0:
+                final_status = StatementUploadStatus.COMPLETED
+            elif processed_rows > 0:
+                final_status = StatementUploadStatus.PARTIALLY_COMPLETED
+            else:
+                final_status = StatementUploadStatus.FAILED
+                
+            total_imported = self._transaction_repo.count_by_statement(
+                conn, statement_upload_id, user_id
+            )
+
+            self._processing_log_repo.complete_stage_log(
+                conn,
+                active_log_id,
+                status="completed",
+                total_records=len(result.transactions),
+                successful_records=processed_rows,
+                failed_records=failed_rows,
+            )
+
+            self._repo.update_status(
+                conn,
+                statement_upload_id,
+                user_id,
+                final_status,
+                total_transactions=total_imported,
+            )
+            conn.commit()
+            active_log_id = None
+
+            return StatementImportResponse(
+                statement_upload_id=statement_upload_id,
+                account_id=account_id,
+                upload_status=final_status,
+                total_rows=result.total_rows,
+                imported_rows=imported_rows,
+                duplicate_rows=duplicate_rows,
+                failed_rows=failed_rows,
+            )
+
+        except Exception as exc:
+            conn.rollback()
+
+            if active_log_id is not None:
+                try:
+                    self._processing_log_repo.complete_stage_log(
+                        conn,
+                        active_log_id,
+                        status="failed",
+                        total_records=0,
+                        successful_records=0,
+                        failed_records=0,
+                        error_message="Statement import stage failed.",
+                    )
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    logger.exception(
+                        "Failed to update import log for statement %s",
+                        statement_upload_id,
+                    )
+
+            try:
+                self._repo.update_status(
+                    conn,
+                    statement_upload_id,
+                    user_id,
+                    StatementUploadStatus.FAILED,
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                logger.exception(
+                    "Failed to mark statement %s as failed",
+                    statement_upload_id,
+                )
+
+            if isinstance(exc, AppError):
+                raise
+            if isinstance(exc, psycopg.Error):
+                raise map_psycopg_error(exc) from None
+
+            logger.exception("Statement import failed: %s", statement_upload_id)
+            raise BusinessValidationError(
+                "Statement import failed. Please retry the import."
             ) from None

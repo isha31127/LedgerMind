@@ -12,6 +12,8 @@ from app.modules.statements.schema import (
     StatementUploadMetadataResponse,
     StatementUploadResponse,
     StatementUploadStatusUpdate,
+    StatementImportRequest,
+    StatementImportResponse,
 )
 from app.modules.statements.parser.schemas import StatementParseResult
 from app.modules.statements.service import StatementService
@@ -121,4 +123,25 @@ def process_statement(
         conn,
         current_user.id,
         statement_upload_id,
+    )
+
+@router.post(
+    "/{statement_upload_id}/import",
+    status_code=status.HTTP_200_OK,
+    response_model=StatementImportResponse,
+    summary="Import transactions from a bank statement",
+)
+def import_statement(
+    statement_upload_id: UUID,
+    payload: StatementImportRequest,
+    current_user: Annotated[UserResponse, Depends(get_current_user)],
+    conn: Annotated[Connection, Depends(get_db_connection)],
+    service: Annotated[StatementService, Depends(get_statement_service)],
+) -> StatementImportResponse:
+    """Detect duplicates and import valid transactions from an owned statement."""
+    return service.import_statement(
+        conn,
+        current_user.id,
+        statement_upload_id,
+        payload,
     )

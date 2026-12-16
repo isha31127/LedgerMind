@@ -1,8 +1,11 @@
 from typing import Any
 from uuid import UUID, uuid4
+from datetime import date
+from decimal import Decimal
 
 from psycopg import Connection, sql
 
+from app.schemas.enums import TransactionType
 from app.core.db_helpers import (
     build_update_parts,
     execute_delete,
@@ -87,6 +90,56 @@ class TransactionRepository:
             (statement_id, user_id),
         )
         return row is not None
+    
+    
+    def duplicate_exists(
+        self,
+        conn: Connection,
+        *,
+        user_id: UUID,
+        account_id: UUID,
+        transaction_date: date,
+        amount: Decimal,
+        transaction_type: TransactionType,
+        description: str,
+    ) -> bool:
+        """Check whether an equivalent transaction already exists."""
+
+        row = fetch_one_dict(
+            conn,
+            """
+            SELECT id
+            FROM transactions
+            WHERE user_id = %s
+              AND account_id = %s
+              AND transaction_date::date = %s
+              AND amount = %s
+              AND transaction_type = %s
+              AND regexp_replace(
+                    lower(trim(coalesce(description, merchant, ''))),
+                    '\\s+',
+                    ' ',
+                    'g'
+                  ) = regexp_replace(
+                    lower(trim(%s)),
+                    '\\s+',
+                    ' ',
+                    'g'
+                  )
+            LIMIT 1
+            """,
+            (
+                user_id,
+                account_id,
+                transaction_date,
+                amount,
+                transaction_type,
+                description,
+            ),
+        )
+
+        return row is not None
+
 
     def _build_filter_clause(
         self,
@@ -185,4 +238,21 @@ class TransactionRepository:
             conn,
             "DELETE FROM transactions WHERE id = %s AND user_id = %s",
             (transaction_id, user_id),
+        )
+        
+    def count_by_statement(
+        self,
+        conn: Connection,
+        statement_id: UUID,
+        user_id: UUID,
+    ) -> int:
+        """Count transactions imported from an owned statement."""
+        return fetch_count(
+            conn,
+            """
+            SELECT COUNT(*) AS total
+            FROM transactions
+            WHERE statement_id = %s AND user_id = %s
+            """,
+            (statement_id, user_id),
         )
