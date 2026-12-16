@@ -164,19 +164,15 @@ def chat_with_advisor(
             parent_execution_id=execution_id,
         )
 
-        # 6. Save the assistant response with its execution reference.
-        with pool.connection() as conn:
-            saved_response = repository.create_message(
-                conn=conn,
-                session_id=session_id,
-                user_id=user_id,
-                role="assistant",
-                content=answer,
-                agent_name="financial_advisor",
-                execution_id=execution_id,
+        try:
+            answer = run_advisor_workflow(
+                question=question,
+                history=history,
+                tools=tools,
+                callbacks=[callback_handler],
             )
 
-            # 6. Save the assistant's response.
+            # 6. Save the assistant response with its execution reference.
             with pool.connection() as conn:
                 saved_response = repository.create_message(
                     conn=conn,
@@ -185,6 +181,7 @@ def chat_with_advisor(
                     role="assistant",
                     content=answer,
                     agent_name="financial_advisor",
+                    execution_id=execution_id,
                 )
 
                 if saved_response is None:
