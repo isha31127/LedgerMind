@@ -1,15 +1,20 @@
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-import logging
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import Depends
 import psycopg
+from fastapi import Depends
 from psycopg import Connection
 
-from app.core.db_helpers import fetch_all_dicts, fetch_count, fetch_one_dict, map_psycopg_error
+from app.core.db_helpers import (
+    fetch_all_dicts,
+    fetch_count,
+    fetch_one_dict,
+    map_psycopg_error,
+)
 from app.core.dependencies import get_current_user
 from app.core.exceptions import ForbiddenOperationError, ResourceNotFoundError
 from app.db.connection import get_db_connection
@@ -56,6 +61,10 @@ class PermissionCode(StrEnum):
     USER_MANAGE = "user:manage"
     ROLE_MANAGE = "role:manage"
     LOGS_READ = "logs:read"
+    RECURRING_CREATE = "recurring:create"
+    RECURRING_READ = "recurring:read"
+    RECURRING_UPDATE = "recurring:update"
+    RECURRING_DELETE = "recurring:delete"
 
 
 ROLE_PERMISSIONS: dict[RoleName, frozenset[PermissionCode]] = {
@@ -86,6 +95,10 @@ ROLE_PERMISSIONS: dict[RoleName, frozenset[PermissionCode]] = {
             PermissionCode.ADVISOR_INSIGHT_READ,
             PermissionCode.USER_READ,
             PermissionCode.USER_UPDATE,
+            PermissionCode.RECURRING_CREATE,
+            PermissionCode.RECURRING_READ,
+            PermissionCode.RECURRING_UPDATE,
+            PermissionCode.RECURRING_DELETE,
         }
     ),
     RoleName.ADMIN: frozenset(
@@ -371,10 +384,10 @@ def ensure_resource_owner(
 
 
 __all__ = [
+    "ROLE_PERMISSIONS",
     "AuthorizationContext",
     "AuthorizationRepository",
     "PermissionCode",
-    "ROLE_PERMISSIONS",
     "RoleName",
     "ensure_resource_owner",
     "get_authorization_context",

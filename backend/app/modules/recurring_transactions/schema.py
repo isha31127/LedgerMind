@@ -1,17 +1,16 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-
-
-# ---------- Shared types ----------
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 PositiveMoney = Annotated[
     Decimal,
     Field(gt=0, max_digits=15, decimal_places=2),
 ]
+
+MerchantName = Annotated[str, Field(max_length=255)]
 
 RecurringFrequency = Literal[
     "weekly",
@@ -20,50 +19,60 @@ RecurringFrequency = Literal[
     "yearly",
 ]
 
-DetectionMethod = Literal["AI", "manual"]
+RecurringStatus = Literal[
+    "active",
+    "paused",
+    "completed",
+]
 
+DetectionMethod = Literal["AI", "manual"]
 
 class RecurringTransactionBase(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-
-# ---------- Create ----------
-
 class RecurringTransactionCreate(RecurringTransactionBase):
     account_id: UUID | None = None
     category_id: UUID | None = None
-    merchant: Annotated[str, Field(max_length=255)] | None = None
+    merchant: MerchantName | None = None
     amount: PositiveMoney
     frequency: RecurringFrequency
+    start_date: date
+    end_date: date | None = None
     next_expected_date: date | None = None
-    detection_method: DetectionMethod = "manual"
 
-
-# ---------- Update ----------
+    @model_validator(mode="after")
+    def validate_dates(self):
+        if self.end_date is not None and self.end_date < self.start_date:
+            raise ValueError("end_date cannot be before start_date")
+        return self
 
 class RecurringTransactionUpdate(RecurringTransactionBase):
     account_id: UUID | None = None
     category_id: UUID | None = None
-    merchant: Annotated[str, Field(max_length=255)] | None = None
+    merchant: MerchantName | None = None
     amount: PositiveMoney | None = None
     frequency: RecurringFrequency | None = None
+    start_date: date | None = None
+    end_date: date | None = None
     next_expected_date: date | None = None
-    detection_method: DetectionMethod | None = None
+    status: RecurringStatus | None = None
 
-    @field_validator(
-        "amount",
-        "frequency",
-        "detection_method",
-        mode="before",
-    )
-    @classmethod
-    def reject_null_for_non_nullable_fields(cls, value):
-        if value is None:
-            raise ValueError("This field cannot be null")
-        return value
+    @model_validator(mode="after")
+    def validate_non_nullable_fields(self):
+        for field_name in (
+            "amount",
+            "frequency",
+            "start_date",
+            "status",
+        ):
+            if (
+                field_name in self.model_fields_set
+                and getattr(self, field_name) is None
+            ):
+                raise ValueError(f"{field_name} cannot be null")
 
+        return self
 
-# ---------- Response ----------
 
 class RecurringTransactionResponse(RecurringTransactionBase):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
@@ -75,6 +84,9 @@ class RecurringTransactionResponse(RecurringTransactionBase):
     merchant: str | None
     amount: Decimal
     frequency: RecurringFrequency
+    start_date: date
+    end_date: date | None
     next_expected_date: date | None
+    status: RecurringStatus
     detection_method: DetectionMethod
     created_at: datetime
