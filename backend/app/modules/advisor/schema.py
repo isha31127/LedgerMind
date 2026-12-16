@@ -13,6 +13,7 @@ FinalExecutionStatus = Literal["SUCCESS", "FAILED"]
 
 
 AdvisorRole = Literal["user", "assistant", "tool"]
+SessionStatus = Literal["active", "archived", "closed"]
 
 InsightSourceModule = Literal[
     "expense",
@@ -87,8 +88,13 @@ class AdvisorSessionResponse(BaseModel):
     id: UUID
     user_id: UUID
     session_title: str | None
+    status: SessionStatus
     created_at: datetime
     updated_at: datetime
+
+
+class AdvisorSessionStatusUpdate(BaseModel):
+    status: SessionStatus    
 
 
 class AdvisorMessageCreate(BaseModel):
@@ -106,6 +112,7 @@ class AdvisorMessageResponse(BaseModel):
     tool_name: str | None
     metadata: dict[str, Any] | None
     created_at: datetime
+    execution_id: UUID | None = None
 
 
 class AdvisorInsightResponse(BaseModel):
